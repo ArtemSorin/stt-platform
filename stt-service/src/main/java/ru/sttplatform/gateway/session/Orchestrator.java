@@ -96,6 +96,7 @@ public final class Orchestrator implements AutoCloseable {
     private static final int HOLD_SAMPLES = RATE;
     // Длинная непрерывная речь может получить окончательную роль только после паузы.
     private static final int MAX_UNCONFIRMED_SAMPLES = 120 * RATE;
+    private static final int MAX_LIVE_GATE_DELAY_SAMPLES = 8 * RATE;
     private static final double VOICE_RMS_FLOOR = 250;
     private static final byte[] END = new byte[0];
     /** Блок смешанного аудио с позицией первого сэмпла.
@@ -547,6 +548,11 @@ public final class Orchestrator implements AutoCloseable {
             return;
         }
         audio.addLast(new AudioBlock(firstSample, block));
+        if (answerArmed && capturedSamples - Math.max(audio.peekFirst().first(), answerStartSample)
+                >= MAX_LIVE_GATE_DELAY_SAMPLES) {
+            // Не ждём роль бесконечно: иначе аналитика не получает аудио и вопрос зависает.
+            enableDiarizationFallback();
+        }
     }
 
     /** Продолжает оценку по системному каналу, когда live-диаризация недоступна. */
@@ -558,7 +564,10 @@ public final class Orchestrator implements AutoCloseable {
         currentRole = "Роль не подтверждена";
         while (!audio.isEmpty()) {
             AudioBlock block = audio.removeFirst();
-            observeCandidateAudio(block.first(), block.mixed());
+            byte[] pcm = block.mixed().clone();
+            int beforeAnswer = (int) Math.min(pcm.length, Math.max(0, answerStartSample - block.first()) * 2);
+            java.util.Arrays.fill(pcm, 0, beforeAnswer, (byte) 0);
+            observeCandidateAudio(block.first(), pcm);
         }
         gatedSamples = capturedSamples;
         publishCandidateTextSnapshot();
