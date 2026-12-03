@@ -17,8 +17,8 @@ if (($engineOs | Out-String).Trim() -ne 'linux') { throw 'Нужны Linux-ко�
 $existing = docker ps -a --filter "name=^/${containerName}$" --format '{{.Names}}'
 if ($LASTEXITCODE -ne 0) { throw 'Не удалось прочитать список контейнеров Docker.' }
 if ($existing -eq $containerName) {
-    $owner = docker inspect --format '{{ index .Config.Labels "org.stt-platform.role" }}' $containerName
-    if ($owner -ne 'remote-frida') { throw "Контейнер $containerName уже существует и не принадлежит этому сценарию." }
+    $owned = docker ps -a --filter "name=^/${containerName}$" --filter 'label=org.stt-platform.role=remote-frida' --format '{{.Names}}'
+    if ($LASTEXITCODE -ne 0 -or $owned -ne $containerName) { throw "Контейнер $containerName уже существует и не принадлежит этому сценарию." }
     docker start $containerName | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Не удалось запустить существующий контейнер FRIDA.' }
 } else {
