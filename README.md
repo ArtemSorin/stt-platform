@@ -50,7 +50,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-pilot.ps1
 
 Если установлен PowerShell 7, можно использовать `pwsh -NoProfile -File .\scripts\start-pilot.ps1`. Если `pwsh` не найден, используйте встроенный `powershell` из примера выше.
 
-Подробности для трёх систем, проверка готовности, логи, остановка и решение частых проблем собраны в [руководстве быстрого запуска](docs/quickstart.md). После сообщения «Стенд готов» откройте http://127.0.0.1:8080/.
+Подробности для трёх систем, проверка готовности, логи, остановка и решение частых проблем собраны в [руководстве быстрого запуска](docs/quickstart.md). [Запуск FRIDA на другом Windows-ноутбуке](docs/quickstart.md#frida-на-другом-windows-ноутбуке) позволяет разгрузить основной компьютер. После сообщения «Стенд готов» откройте http://127.0.0.1:8080/.
 
 Логи: `docker compose logs -f`; остановка: `docker compose down`. Сохраните `.env` и тома для следующего запуска. `docker compose down -v` удаляет данные интервью. Whisper и FRIDA при первом запуске загружают модели в постоянные тома. `WHISPER_MODEL` по умолчанию `small`; FRIDA использует int8 ONNX на CPU (`FRIDA_BACKEND=torch` включает PyTorch), оценку можно выключить через `JUDGE_ENABLED=false`.
 
