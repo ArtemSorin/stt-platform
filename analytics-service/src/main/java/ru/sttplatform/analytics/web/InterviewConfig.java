@@ -27,6 +27,8 @@ import java.util.List;
  */
 @Configuration
 public class InterviewConfig {
+    @org.springframework.beans.factory.annotation.Value("${interview.judge.minimum-lexical-support:0.65}")
+    private double minimumLexicalSupport = 0.65;
     @Value("${interview.followups-path:}")
     private String followupsPath = "";
 
@@ -73,7 +75,7 @@ public class InterviewConfig {
     public DecisionPolicy decisionPolicy(InterviewProperties p, JudgeProperties j) {
         return new DecisionPolicy(p.maxFollowUps(), p.weakCoverage(),
                 new DecisionPolicy.Thresholds(j.ignoranceP(), j.ignoranceMaxCoverage(), j.offTopicP(),
-                        j.offTopicMaxCoverage(), j.stagnationDelta(), j.sufficientShift()));
+                        j.offTopicMaxCoverage(), j.stagnationDelta(), j.sufficientShift()), minimumLexicalSupport);
     }
 
     /**

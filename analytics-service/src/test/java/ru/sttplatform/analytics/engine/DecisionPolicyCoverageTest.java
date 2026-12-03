@@ -168,9 +168,42 @@ class DecisionPolicyCoverageTest {
 
     private final DecisionPolicy model = new DecisionPolicy(2, 0.08, DecisionPolicy.Thresholds.defaults());
 
+    @Test
+    void high_model_coverage_requires_independent_support_and_model_still_selects_follow_up() {
+        CompiledQuestion q = cq(new double[]{1, 1}, new int[]{0}, new int[]{1});
+        Verdict v = verdict(null, null, new int[]{0, 1}, new double[]{0.1, 0.9});
+        var partial = model.decide(q, LEVEL, an(8, 0.90, false, 1, 1), 0, 0,
+                new boolean[2], new boolean[2], v, 0.30);
+        assertTrue(partial.followUp());
+        assertEquals(1, partial.followUpIndex());
+        Verdict prefersKnown = verdict(null, null, new int[]{0, 1}, new double[]{0.9, 0.1});
+        var missingFact = model.decide(q, LEVEL, an(8, 0.90, false, 1, 1), 0, 0,
+                new boolean[2], new boolean[]{true, false}, prefersKnown, 0.30);
+        assertEquals(1, missingFact.followUpIndex(), "уточнение должно проверять отсутствующее понятие");
+        var complete = model.decide(q, LEVEL, an(20, 0.90, false, 1, 1), 0, 0,
+                new boolean[2], new boolean[2], v, 0.80);
+        assertEquals("sufficient", complete.reason());
+        var relaxed = new DecisionPolicy(2, 0.08, DecisionPolicy.Thresholds.defaults(), 0.2);
+        assertEquals("sufficient", relaxed.decide(q, LEVEL, an(8, 0.90, false, 1, 1), 0, 0,
+                new boolean[2], new boolean[2], v, 0.30).reason());
+        assertThrows(IllegalArgumentException.class,
+                () -> new DecisionPolicy(2, 0.08, DecisionPolicy.Thresholds.defaults(), 1.1));
+    }
+
+    @Test
+    void weak_or_off_topic_answer_gets_one_follow_up_even_when_rules_are_used() {
+        CompiledQuestion q = cq(new double[]{1}, new int[]{0}, new int[]{0});
+        var weak = an(3, 0.01, false, 10, 0);
+        assertTrue(model.decide(q, LEVEL, weak, 0, 0, new boolean[2], new boolean[1], null, 0.01).followUp());
+        assertEquals("off_topic", model.decide(q, LEVEL, weak, 0, 1,
+                new boolean[]{true, false}, new boolean[1], null, 0.01).reason());
+        assertEquals("no_answer", model.decide(q, LEVEL, an(0, 0, false, 0, 0), 0, 0,
+                new boolean[2], new boolean[1], null, 0).reason());
+    }
+
     private DecisionPolicy.Decision byModel(CompiledQuestion q, AnswerAnalysis a, double prev, int used,
                                             boolean[] asked, Verdict v) {
-        return model.decide(q, LEVEL, a, prev, used, asked, new boolean[q.poolSize()], v);
+        return model.decide(q, LEVEL, a, prev, used, asked, new boolean[q.poolSize()], v, Double.NaN);
     }
 
     @Test
@@ -225,7 +258,7 @@ class DecisionPolicyCoverageTest {
         // потолок 0,95: даже при сдвиге 0,6 порог не превышает 0,95
         var high = new DecisionPolicy(2, 0.08, new DecisionPolicy.Thresholds(.6, .25, .6, .2, .05, 0.6));
         var d = high.decide(q, Level.SENIOR, an(10, 0.95, false, 1, 1), 0, 0, new boolean[1], new boolean[1],
-                verdict(null, null, null, null));
+                verdict(null, null, null, null), Double.NaN);
         assertEquals("sufficient", d.reason());
     }
 
@@ -252,14 +285,15 @@ class DecisionPolicyCoverageTest {
     }
 
     @Test
-    void model_with_everything_asked_or_empty_choice_has_no_follow_ups() {
+    void model_with_everything_asked_stops_and_empty_choice_uses_available_question() {
         CompiledQuestion q = cq(new double[]{1}, new int[]{0});
         var d = byModel(q, an(10, 0.2, false, 1, 1), 0, 0, new boolean[]{true},
                 verdict(null, null, new int[]{0}, new double[]{1}));
         assertEquals("no_follow_ups", d.reason());
         var empty = byModel(q, an(10, 0.2, false, 1, 1), 0, 0, new boolean[1],
                 verdict(null, null, new int[0], new double[0]));
-        assertEquals("no_follow_ups", empty.reason());
+        assertEquals("needs_detail", empty.reason());
+        assertEquals(0, empty.followUpIndex());
     }
 
     @Test

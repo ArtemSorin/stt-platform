@@ -128,6 +128,7 @@ public final class Orchestrator implements AutoCloseable {
     private final ArrayDeque<AudioBlock> audio = new ArrayDeque<>();
     private final List<VoiceSpan> spans = new ArrayList<>();
     private final List<SampleRange> testCandidateEnabledRanges = new ArrayList<>();
+    private final List<SampleRange> unconfirmedAudioRanges = new ArrayList<>();
     private final Map<String, PendingSpan> pendingSpans = new HashMap<>();
     private final Map<String, Integer> activePreviewVotes = new HashMap<>();
     private final Map<String, String> activePreviewLabels = new HashMap<>();
@@ -215,6 +216,7 @@ public final class Orchestrator implements AutoCloseable {
     private volatile boolean transcriptFallback;
     private volatile String currentRole = "Ожидаем речь";
     private boolean diarizationFallback;
+    private boolean temporaryRoleFallback;
     private long fallbackStartSample = Long.MAX_VALUE;
     private final StringBuilder mixedTranscript = new StringBuilder();
     private volatile Map<String, Object> question, decision, refined, preview, finalReport;
@@ -548,11 +550,41 @@ public final class Orchestrator implements AutoCloseable {
             return;
         }
         audio.addLast(new AudioBlock(firstSample, block));
-        if (answerArmed && capturedSamples - Math.max(audio.peekFirst().first(), answerStartSample)
+        releaseOverdueAudio();
+    }
+
+    /** Ограничивает задержку, не отключая работающую диаризацию и не переупорядочивая звук. */
+    private void releaseOverdueAudio() {
+        if (!answerArmed) return;
+        boolean releasedUnconfirmed = false;
+        while (!audio.isEmpty() && capturedSamples - Math.max(audio.peekFirst().first(), answerStartSample)
                 >= MAX_LIVE_GATE_DELAY_SAMPLES) {
-            // Не ждём роль бесконечно: иначе аналитика не получает аудио и вопрос зависает.
-            enableDiarizationFallback();
+            AudioBlock block = audio.removeFirst();
+            long start = Math.max(block.first(), answerStartSample);
+            boolean unconfirmed = block.end() > start && awaitsVoiceRole(block.first(), block.mixed(), spans);
+            if (unconfirmed) {
+                releasedUnconfirmed = true;
+                int last = unconfirmedAudioRanges.size() - 1;
+                if (last >= 0 && unconfirmedAudioRanges.get(last).end() == start) {
+                    SampleRange previous = unconfirmedAudioRanges.get(last);
+                    unconfirmedAudioRanges.set(last, new SampleRange(previous.start(), block.end()));
+                } else unconfirmedAudioRanges.add(new SampleRange(start, block.end()));
+            }
+            byte[] pcm = unconfirmed ? block.mixed().clone()
+                    : gateCandidateAudio(block.first(), block.mixed(), spans, answerStartSample, separateChannels);
+            if (unconfirmed) {
+                int beforeAnswer = (int) Math.min(pcm.length, Math.max(0, answerStartSample - block.first()) * 2);
+                java.util.Arrays.fill(pcm, 0, beforeAnswer, (byte) 0);
+            }
+            observeCandidateAudio(block.first(), pcm);
+            gatedSamples = block.end();
+            if (unconfirmed && !temporaryRoleFallback) {
+                temporaryRoleFallback = true;
+                candidateWarning = "Часть системного звука обработана без подтверждения роли; возможны другие голоса.";
+                logQuietly(Json.map("type", "diarization_temporary_fallback", "start_sample", start));
+            }
         }
+        if (releasedUnconfirmed) publishCandidateTextSnapshot();
     }
 
     /** Продолжает оценку по системному каналу, когда live-диаризация недоступна. */
@@ -744,6 +776,11 @@ public final class Orchestrator implements AutoCloseable {
                 }
             }
             audio.removeFirst();
+            if (temporaryRoleFallback) {
+                temporaryRoleFallback = false;
+                candidateWarning = "Определение ролей восстановлено; часть звука ранее обработана без подтверждения роли.";
+                logQuietly(Json.map("type", "diarization_recovered", "audio_sample", block.first()));
+            }
             byte[] gated = gateCandidateAudio(block.first(), block.mixed(), spans, answerStartSample, separateChannels);
             boolean candidateSpeech = !Pcm.isSilent(gated);
             observeCandidateAudio(block.first(), gated);
@@ -1058,8 +1095,12 @@ public final class Orchestrator implements AutoCloseable {
     private List<Map<String, Object>> candidateWords() {
         return currentWords().stream()
                 .filter(word -> "vosk".equals(word.get("model")) && (testMode || "Кандидат".equals(word.get("role"))
-                        || (diarizationFallback && ((Number) word.get("start")).doubleValue() * RATE >= fallbackStartSample
-                        && "Не определено".equals(word.get("role")))))
+                        || ("Не определено".equals(word.get("role"))
+                        && ((diarizationFallback && ((Number) word.get("start")).doubleValue() * RATE >= fallbackStartSample)
+                        || unconfirmedAudioRanges.stream().anyMatch(range -> {
+                            long sample = Math.round(((Number) word.get("start")).doubleValue() * RATE);
+                            return sample >= range.start() && sample < range.end();
+                        })))))
                 .filter(word -> !separateChannels || "system".equals(word.get("source")))
                 .filter(word -> !testMode || testWordEnabled(word))
                 .filter(word -> ((Number) word.get("start")).doubleValue() * RATE >= readySample)
@@ -1744,6 +1785,9 @@ public final class Orchestrator implements AutoCloseable {
                     "finished", finished, "audio_seconds", Json.round(capturedSamples / (double) RATE, 3),
                     "channels", channelStats(),
                     "candidate_warning", candidateWarning,
+                    "unconfirmed_audio_ranges", unconfirmedAudioRanges.stream()
+                            .map(range -> Json.map("start_s", Json.round(range.start() / (double) RATE, 3),
+                                    "end_s", Json.round(range.end() / (double) RATE, 3))).toList(),
                     "vosk_events", sttEvents, "final_words", finalWords.size(), "unknown_role_words", unknownWords,
                     "late_candidate_segments", lateCandidateSegments, "bridge_error", failure,
                     "stt_queue", Json.map("capacity_chunks", 128, "max_depth_chunks", maxSttQueueDepth,

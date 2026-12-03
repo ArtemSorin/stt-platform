@@ -91,6 +91,14 @@ test('готовый отчёт из архива отображается и н
   assert.equal(h.element('report-body').hidden, false);
 });
 
+test('решение показывает оценку FRIDA отдельно от лексической поддержки', () => {
+  const h = harness();
+  h.sandbox.renderForTest({phase:'live', integration:{decision:{action:'ASK_FOLLOW_UP', reason:'needs_detail',
+    engine:'frida', coveragePercent:90, lexicalCoveragePercent:30, answerWords:8}}});
+  assert.match(h.element('decision').textContent, /оценка FRIDA 90%/);
+  assert.match(h.element('decision').textContent, /совпадение с эталоном 30%/);
+});
+
 test('захват запрашивает AEC и подключает оба источника к контексту 16 кГц', async () => {
   const h = harness();
   await h.sandbox.prepareAudioForTest();

@@ -163,7 +163,7 @@ class OrchestratorPipelineTest {
                         "sequence", 1, "graceMs", 0, "text", "Вопрос")));
                 assertTrue(await(() -> separate.status().get("question") != null, 3000));
                 separate.questionAsked();
-                for (int i = 0; i < 160; i++) {
+                for (int i = 0; i < 240; i++) {
                     separate.submitChannels(i * 800L, voiced(), new byte[FRAME_BYTES]);
                     if (i % 20 == 19) {
                         int expected = i + 1;
@@ -175,7 +175,19 @@ class OrchestratorPipelineTest {
                                 && "SPEAKING".equals(frame.path("vadState").asText())), 3000));
                 assertTrue(String.valueOf(separate.status().get("candidate_warning")).contains("другие голоса"));
                 assertNull(separate.status().get("bridge_error"));
-                separate.submitChannels(160 * 800L, voiced(), new byte[FRAME_BYTES]);
+                separate.onDiarization(List.of(Map.of("start", 0.0, "end", 12.0,
+                        "label", "Кандидат", "source_speaker_id", "1")), List.of(), 12.0, false);
+                assertTrue(await(() -> frames.stream().anyMatch(frame -> "frame".equals(frame.path("type").asText())
+                        && frame.path("audioEndSample").asLong() >= 11 * 16000L), 3000),
+                        "после подтверждения роли звук снова должен проходить через диаризацию");
+                assertTrue(String.valueOf(separate.status().get("candidate_warning")).contains("восстановлено"));
+                long previous = -1;
+                for (JsonNode frame : frames) if ("frame".equals(frame.path("type").asText())) {
+                    long start = frame.path("audioStartSample").asLong();
+                    assertTrue(start > previous, "аудио не должно дублироваться или идти в обратном порядке");
+                    previous = start;
+                }
+                separate.submitChannels(240 * 800L, voiced(), new byte[FRAME_BYTES]);
             }
         }
     }

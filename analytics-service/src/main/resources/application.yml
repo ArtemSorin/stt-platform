@@ -40,12 +40,13 @@ interview:
     decision-deadline-ms: 8000     # бюджет ожидания решения модели
     request-timeout-ms: 15000
     score-timeout-ms: 30000        # фоновая оценка для отчёта
-    max-state-chars: 1800          # окно модели 512 токенов; ответ стоит раньше эталона, режется эталон
+    max-state-chars: 1800          # окно модели 512 токенов; live-решение не включает эталон в state
     preview-enabled: true          # предварительная подсказка также ждёт модель до истечения бюджета
     breaker-failures: 3            # после серии сбоев приостанавливаем запросы
     breaker-pause-ms: 1000         # повторная попытка возможна внутри восьмисекундного бюджета
     # Пороги решений. Стартовые значения нужно калибровать: GET /api/judge/selfcheck
     sufficient-shift: 0.10         # «достаточно» = порог уровня вопроса (0,40…0,55) + сдвиг
+    minimum-lexical-support: ${JUDGE_MIN_LEXICAL_SUPPORT:0.65} # минимальная независимая поддержка решения «достаточно»
     ignorance-p: 0.6
     ignorance-max-coverage: 0.25
     off-topic-p: 0.6

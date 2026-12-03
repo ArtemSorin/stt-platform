@@ -10,8 +10,8 @@ import java.util.Map;
 
 /**
  * Превращает вопрос интервью и ответ кандидата в запрос к FRIDA-Decisions.
- * <p>Текст запроса ({@code state}) собран так, чтобы обрезка с конца (модель режет по токенам справа) задевала
- * эталон, а не ответ: сначала вопрос и ответы кандидата, потом эталон и пометка проверяющего. У инструкций к
+ * <p>Для live-решения {@code state} не содержит эталон: иначе модель может принять его за слова кандидата.
+ * Эталонные факты задаются отдельными проверочными инструкциями; в итоговом скоринге эталон остаётся после ответа. У инструкций к
  * вопросам лимит 96 токенов вместе с суффиксом, который добавляет сама модель, поэтому они короткие.</p>
  * <p>Два запроса: <b>решение</b> (факты эталона, «не знаю», «не по теме», выбор уточнения) — быстрый, идёт в
  * критическом пути; <b>оценка</b> (полнота, точность, терминология, факты) — фоновый, для отчёта.</p>
@@ -78,7 +78,7 @@ public final class FridaPromptBuilder {
             q.put("criteria", criteria);
             questions.put(FOLLOW_UP, q);
         }
-        return request(in, questions);
+        return request(in, questions, false);
     }
 
     /**
@@ -91,7 +91,7 @@ public final class FridaPromptBuilder {
         Map<String, Object> questions = new LinkedHashMap<>();
         addFacts(questions, in);
         questions.putAll(scoringRubric());
-        return request(in, questions);
+        return request(in, questions, true);
     }
 
     /** Формирует общий набор критериев итоговой оценки для запроса и снимка сценария. */
@@ -103,9 +103,9 @@ public final class FridaPromptBuilder {
         return rubric;
     }
 
-    private Map<String, Object> request(JudgeInput in, Map<String, Object> questions) {
+    private Map<String, Object> request(JudgeInput in, Map<String, Object> questions, boolean includeReference) {
         Map<String, Object> request = new LinkedHashMap<>();
-        request.put("state", state(in));
+        request.put("state", state(in, includeReference));
         request.put("questions", questions);
         return request;
     }
@@ -139,9 +139,14 @@ public final class FridaPromptBuilder {
      * @return текст не длиннее бюджета (кроме случая, когда вопрос и ответ сами длиннее)
      */
     public String state(JudgeInput in) {
+        return state(in, true);
+    }
+
+    private String state(JudgeInput in, boolean includeReference) {
         String head = "Вопрос (" + in.level() + ", " + in.topic() + "): " + Facts.clip(in.question(), 260);
         String notes = in.notes() == null || in.notes().isBlank() ? "" : "\nПометка проверяющего: " + Facts.clip(in.notes(), 150);
-        String reference = "\nЭталонный ответ: " + Facts.clip(in.reference(), 450);
+        // Эталон уже представлен в инструкциях к фактам. В state он может восприниматься как слова кандидата.
+        String reference = includeReference ? "\nЭталонный ответ: " + Facts.clip(in.reference(), 450) : "";
 
         List<JudgeInput.Turn> turns = in.turns();
         StringBuilder earlier = new StringBuilder();
@@ -160,7 +165,7 @@ public final class FridaPromptBuilder {
         int answerBudget = Math.max(300, Math.min(1100, room - Math.min(reference.length(), 450)));
         String answer = clipAnswer(last.answer(), answerBudget);
         int refBudget = Math.max(150, room - answer.length() - 20);
-        if (reference.length() > refBudget) reference = "\nЭталонный ответ: " + Facts.clip(in.reference(), refBudget);
+        if (includeReference && reference.length() > refBudget) reference = "\nЭталонный ответ: " + Facts.clip(in.reference(), refBudget);
         return head + earlier + lastLabel + answer + reference + notes;
     }
 

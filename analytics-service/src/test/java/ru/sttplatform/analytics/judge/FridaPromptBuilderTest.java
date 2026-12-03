@@ -37,6 +37,8 @@ class FridaPromptBuilderTest {
     void decision_request_asks_facts_ignorance_offtopic_and_follow_up_choice() {
         List<String> ids = FridaPromptBuilder.questionIds(prompts.decisionRequest(inputOfFirstQuestion()));
         assertEquals(List.of("f0", "f1", "f2", "ignorance", "offtopic", "follow"), ids);
+        String decisionState = String.valueOf(prompts.decisionRequest(inputOfFirstQuestion()).get("state"));
+        assertFalse(decisionState.contains("Эталонный ответ:"), "эталон не должен выглядеть словами кандидата");
     }
 
     @Test
