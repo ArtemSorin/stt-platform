@@ -1,0 +1,4 @@
+services:
+  analytics:
+    depends_on:
+      frida: !reset null

@@ -16,9 +16,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
+# Фиксируем проверенный исходник и pip: старый pip 25.0.1 падает при разборе свежих метаданных extras.
 # CPU-сборка torch берётся из отдельного индекса, чтобы не тянуть CUDA-библиотеки.
-RUN pip install --extra-index-url https://download.pytorch.org/whl/cpu \
-    "frida-decisions[${FRIDA_BACKEND}] @ git+https://github.com/ai-forever/FRIDA-Decisions@main"
+RUN python -m pip install 'pip==26.3' \
+ && pip install --extra-index-url https://download.pytorch.org/whl/cpu \
+    "frida-decisions[${FRIDA_BACKEND}] @ git+https://github.com/ai-forever/FRIDA-Decisions@9177f06c7a143a52226fb8070013defdfbf7d358"
 COPY analytics-service/judge/frida_server.py analytics-service/judge/heuristic_backend.py ./
 
 RUN mkdir -p /models/hf && chown -R 10001:10001 /models /app

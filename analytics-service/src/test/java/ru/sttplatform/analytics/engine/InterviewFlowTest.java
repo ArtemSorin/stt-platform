@@ -47,12 +47,12 @@ class InterviewFlowTest {
     }
 
     @Test
-    void ignorance_is_not_pressed() {
+    void ignorance_gets_one_clarifying_question() {
         InterviewSession s = session(List.of(Level.INTERN));
         s.start();
         InterviewSession.Step step = s.submit("не знаю не помню", QUICK);
-        assertEquals(InterviewSession.Action.NEXT_QUESTION, step.action());
-        assertEquals("ignorance", step.reason());
+        assertEquals(InterviewSession.Action.ASK_FOLLOW_UP, step.action());
+        assertEquals("needs_detail", step.reason());
     }
 
     @Test

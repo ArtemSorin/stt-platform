@@ -96,11 +96,12 @@ public class JudgeController {
                 double ref = (double) cases.get("эталон").get("coverage");
                 double mid = (double) cases.get("половина эталона").get("coverage");
                 double off = (double) cases.get("не по теме").get("coverage");
-                checks += 4;
+                checks += 5;
                 passed += check(problems, "эталон должен быть «достаточным»", "sufficient".equals(cases.get("эталон").get("reason")));
                 passed += check(problems, "покрытие: эталон > половина > не по теме", ref > mid && mid > off);
-                passed += check(problems, "«не знаю» распознаётся", "ignorance".equals(cases.get("не знаю").get("reason")));
-                passed += check(problems, "«не по теме» распознаётся", "off_topic".equals(cases.get("не по теме").get("reason")));
+                passed += check(problems, "неполный ответ уточняется", "needs_detail".equals(cases.get("половина эталона").get("reason")));
+                passed += check(problems, "«не знаю» получает уточнение", "needs_detail".equals(cases.get("не знаю").get("reason")));
+                passed += check(problems, "ответ не по теме получает уточнение", "needs_detail".equals(cases.get("не по теме").get("reason")));
             }
             rows.add(Json.map("question", cq.question().text(), "level", cq.level().title, "cases", cases, "problems", problems));
         }
@@ -108,8 +109,8 @@ public class JudgeController {
                 "latencyMs", Json.distribution(latencies), "decisionDeadlineMs", props.decisionDeadlineMs(),
                 "withinDeadline", latencies.isEmpty() ? null
                         : Json.percentile(latencies, .95) <= props.decisionDeadlineMs(),
-                "hint", "Если проверки не проходят — меняйте interview.judge.sufficient-shift и пороги; если p95 выше бюджета — "
-                        + "нужен GPU или vLLM, а на CPU — модель ONNX int8 (см. README).",
+                "hint", "Проверяйте выбор уточнений и калибруйте пороги на размеченных ответах; если p95 выше бюджета, "
+                        + "проверьте нагрузку и скорость модели (см. README).",
                 "rows", rows);
     }
 
@@ -123,11 +124,13 @@ public class JudgeController {
         try {
             Verdict v = judge.decide(JudgeInput.single(cq, answer)).get(30, TimeUnit.SECONDS);
             latencies.add((System.nanoTime() - started) / 1e6);
-            AnswerAnalysis lex = kb.analyzer().analyze(cq, answer, new boolean[cq.poolSize()]);
+            boolean[] hits = new boolean[cq.poolSize()];
+            AnswerAnalysis lex = kb.analyzer().analyze(cq, answer, hits);
             AnswerAnalysis a = lex.withVerdict(v);
             DecisionPolicy.Decision d = policy.decide(cq, cq.level(), a, 0, 0, new boolean[cq.followUps().length],
-                    new boolean[cq.poolSize()], v);
+                    hits, v, lex.coverage());
             return Json.map("coverage", Json.round(a.coverage(), 3),
+                    "lexicalCoverage", Json.round(lex.coverage(), 3),
                     "factsSaid", v.facts().stream().filter(f -> f.p() >= 0.5).count() + "/" + v.facts().size(),
                     "ignorance", v.ignorance() == null ? null : Json.round(v.ignorance(), 3),
                     "offTopic", v.offTopic() == null ? null : Json.round(v.offTopic(), 3),

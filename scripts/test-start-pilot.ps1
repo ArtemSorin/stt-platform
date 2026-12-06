@@ -9,6 +9,9 @@ $originalComposeFile = [Environment]::GetEnvironmentVariable('COMPOSE_FILE', 'Pr
 $originalComposeSeparator = [Environment]::GetEnvironmentVariable('COMPOSE_PATH_SEPARATOR', 'Process')
 $originalDefaultPlatform = [Environment]::GetEnvironmentVariable('DOCKER_DEFAULT_PLATFORM', 'Process')
 $originalWhisperModel = [Environment]::GetEnvironmentVariable('WHISPER_MODEL', 'Process')
+$originalRemoteFridaUrl = [Environment]::GetEnvironmentVariable('REMOTE_FRIDA_URL', 'Process')
+$originalJudgeUrl = [Environment]::GetEnvironmentVariable('JUDGE_URL', 'Process')
+$originalJudgeEnabled = [Environment]::GetEnvironmentVariable('JUDGE_ENABLED', 'Process')
 $global:dockerCalls = New-Object System.Collections.Generic.List[string]
 $global:composeWhisperModels = New-Object System.Collections.Generic.List[string]
 $global:composeOverrideSeen = $false
@@ -17,7 +20,7 @@ function global:docker {
     $global:dockerCalls.Add(($args -join ' '))
     if ($env:COMPOSE_FILE -or $env:COMPOSE_PATH_SEPARATOR -or $env:DOCKER_DEFAULT_PLATFORM) { $global:composeOverrideSeen = $true }
     if ($args.Count -ge 1 -and $args[0] -eq 'info') { 'linux' }
-    if ($args.Count -ge 3 -and $args[0] -eq 'compose' -and $args[1] -eq 'ps') { 'fake-container-id' }
+    if ($args.Count -ge 3 -and $args[0] -eq 'compose' -and ($args -contains 'ps') -and ($args -contains '-q')) { 'fake-container-id' }
     if ($args.Count -ge 1 -and $args[0] -eq 'inspect') { 'healthy' }
     if ($args.Count -ge 2 -and $args[0] -eq 'compose' -and $args[1] -eq 'up') {
         $global:composeWhisperModels.Add($env:WHISPER_MODEL)
@@ -30,6 +33,12 @@ function global:Invoke-WebRequest {
 }
 
 function global:Start-Sleep { }
+
+function global:Invoke-RestMethod {
+    param($Uri, $TimeoutSec)
+    if ($Uri -like '*/api/judge/status') { return @{server=@{backend='onnx-int8'}} }
+    return @{backend='onnx-int8'; model='ai-forever/FRIDA-Decisions'}
+}
 
 try {
     $env:COMPOSE_FILE = 'compose.mac-amd64.yaml'
@@ -74,12 +83,23 @@ try {
     $after = (Get-FileHash -LiteralPath $envPath -Algorithm SHA256).Hash
     if ($global:composeWhisperModels[0] -ne 'small') { throw 'A Windows WHISPER_MODEL path from .env was passed through to the Linux container.' }
     if ($before -ne $after) { throw 'The .env file changed while resolving its Windows model path.' }
+    $env:REMOTE_FRIDA_URL = 'http://192.168.1.12:9100'
+    $env:JUDGE_URL = 'http://original:9100'
+    $env:JUDGE_ENABLED = 'false'
+    $global:dockerCalls.Clear()
+    & $scriptPath
+    if (-not ($global:dockerCalls -contains 'compose -f compose.yaml -f compose.remote-frida.yaml up -d --build postgres object-store analytics whisper stt-service finalization-worker')) {
+        throw 'Remote mode did not select the six services without local FRIDA.'
+    }
+    if (-not ($global:dockerCalls -contains 'compose -f compose.yaml -f compose.remote-frida.yaml stop frida')) { throw 'Local FRIDA was not stopped.' }
+    if ($env:JUDGE_URL -ne 'http://original:9100' -or $env:JUDGE_ENABLED -ne 'false') { throw 'Remote mode did not restore caller settings.' }
     Write-Host 'Проверка PowerShell-запуска пройдена.'
 }
 finally {
     Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item Function:\docker -ErrorAction SilentlyContinue
     Remove-Item Function:\Invoke-WebRequest -ErrorAction SilentlyContinue
+    Remove-Item Function:\Invoke-RestMethod -ErrorAction SilentlyContinue
     Remove-Item Function:\Start-Sleep -ErrorAction SilentlyContinue
     Remove-Variable dockerCalls -Scope Global -ErrorAction SilentlyContinue
     Remove-Variable composeWhisperModels -Scope Global -ErrorAction SilentlyContinue
@@ -98,4 +118,8 @@ finally {
     }
     if ($null -eq $originalWhisperModel) { Remove-Item Env:WHISPER_MODEL -ErrorAction SilentlyContinue }
     else { Set-Item Env:WHISPER_MODEL -Value $originalWhisperModel }
+    foreach ($entry in @(@{Name='REMOTE_FRIDA_URL'; Value=$originalRemoteFridaUrl}, @{Name='JUDGE_URL'; Value=$originalJudgeUrl}, @{Name='JUDGE_ENABLED'; Value=$originalJudgeEnabled})) {
+        if ($null -eq $entry.Value) { Remove-Item "Env:$($entry.Name)" -ErrorAction SilentlyContinue }
+        else { Set-Item "Env:$($entry.Name)" -Value $entry.Value }
+    }
 }

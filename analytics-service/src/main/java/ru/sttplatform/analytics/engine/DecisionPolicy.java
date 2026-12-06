@@ -5,6 +5,8 @@ package ru.sttplatform.analytics.engine;
  * @version 1.0.0
  */
 public final class DecisionPolicy {
+    // Дополнительная проверка от завышенных оценок фактов FRIDA; её нужно калибровать на реальной речи.
+    static final double DEFAULT_MIN_LEXICAL_SUPPORT = 0.65;
 
     /**
      * Хранит действие по ответу и причину выбора.
@@ -43,6 +45,7 @@ public final class DecisionPolicy {
     private final int maxFollowUps;
     private final double weakCoverage;
     private final Thresholds thresholds;
+    private final double minimumLexicalSupport;
 
     /**
      * Создаёт политику с заданными лимитами и порогами модели по умолчанию.
@@ -62,9 +65,17 @@ public final class DecisionPolicy {
      * @param thresholds пороги для заключения модели
      */
     public DecisionPolicy(int maxFollowUps, double weakCoverage, Thresholds thresholds) {
+        this(maxFollowUps, weakCoverage, thresholds, DEFAULT_MIN_LEXICAL_SUPPORT);
+    }
+
+    /** Порог лексической поддержки — защита от завышенной уверенности модели. */
+    public DecisionPolicy(int maxFollowUps, double weakCoverage, Thresholds thresholds, double minimumLexicalSupport) {
+        if (!Double.isFinite(minimumLexicalSupport) || minimumLexicalSupport < 0 || minimumLexicalSupport > 1)
+            throw new IllegalArgumentException("minimum-lexical-support должен быть от 0 до 1");
         this.maxFollowUps = maxFollowUps;
         this.weakCoverage = weakCoverage;
         this.thresholds = thresholds;
+        this.minimumLexicalSupport = minimumLexicalSupport;
     }
 
     /**
@@ -83,34 +94,83 @@ public final class DecisionPolicy {
      */
     public Decision decide(CompiledQuestion q, Level level, AnswerAnalysis a, double prevCoverage,
                            int followUpsUsed, boolean[] asked, boolean[] hits, Verdict verdict) {
+        double found = 0;
+        for (int i = 0; i < q.poolSize(); i++) if (hits[i]) found += q.poolW()[i];
+        double lexical = q.poolTotalW() > 0 ? found / q.poolTotalW() : 1;
+        return decide(q, level, a, prevCoverage, followUpsUsed, asked, hits, verdict, lexical);
+    }
+
+    /** Учитывает независимое лексическое покрытие до наложения вывода модели. */
+    public Decision decide(CompiledQuestion q, Level level, AnswerAnalysis a, double prevCoverage,
+                           int followUpsUsed, boolean[] asked, boolean[] hits, Verdict verdict,
+                           double lexicalCoverage) {
         if (verdict == null || !verdict.hasFacts()) {
-            return decide(q, level, a, prevCoverage, followUpsUsed, asked, hits);
+            Decision fallback = decide(q, level, a, prevCoverage, followUpsUsed, asked, hits);
+            if (!Double.isNaN(lexicalCoverage) && ("ignorance".equals(fallback.reason())
+                    || "off_topic".equals(fallback.reason()) || "no_signal".equals(fallback.reason())))
+                return clarifyWeakAnswer(q, asked, hits, null, followUpsUsed, fallback.reason());
+            return fallback;
         }
         if (a.words() == 0) return next("no_answer");
         double cov = a.coverage();
         double enough = Math.min(0.95, level.sufficientCoverage + thresholds.sufficientShift());
         if (verdict.ignorance() != null && verdict.ignorance() >= thresholds.ignoranceP()
                 && cov < thresholds.ignoranceMaxCov()) {
-            return next("ignorance");               // «не знаю» — не давим
+            return Double.isNaN(lexicalCoverage) ? next("ignorance")
+                    : clarifyWeakAnswer(q, asked, hits, verdict, followUpsUsed, "ignorance");
         }
         if (verdict.offTopic() != null && verdict.offTopic() >= thresholds.offTopicP()
                 && cov < thresholds.offTopicMaxCov()) {
-            return next("off_topic");               // говорит про другое — уточнять нечего
+            return Double.isNaN(lexicalCoverage) ? next("off_topic")
+                    : clarifyWeakAnswer(q, asked, hits, verdict, followUpsUsed, "off_topic");
         }
-        if (cov >= enough) return next("sufficient");
+        if (cov >= enough && (Double.isNaN(lexicalCoverage) || lexicalCoverage >= minimumLexicalSupport))
+            return next("sufficient");
         if (followUpsUsed >= maxFollowUps) return next("follow_up_budget");
         if (followUpsUsed >= 1 && cov - prevCoverage < thresholds.stagnationDelta()) return next("stagnation");
-        int best = pickFollowUp(q, asked, hits, verdict);
+        int best = Double.isNaN(lexicalCoverage) ? pickFollowUp(q, asked, hits, verdict)
+                : pickGroundedFollowUp(q, asked, hits, verdict);
         if (best < 0) return next("no_follow_ups");
         return new Decision(true, "needs_detail", best);
     }
 
+    private Decision clarifyWeakAnswer(CompiledQuestion q, boolean[] asked, boolean[] hits,
+                                       Verdict verdict, int followUpsUsed, String originalReason) {
+        if (followUpsUsed > 0 || followUpsUsed >= maxFollowUps) return next(originalReason);
+        int best = pickGroundedFollowUp(q, asked, hits, verdict);
+        return best < 0 ? next(originalReason) : new Decision(true, "needs_detail", best);
+    }
+
+    /** Совмещает выбор FRIDA и вес ещё не упомянутых понятий, связанных с уточнением. */
+    private int pickGroundedFollowUp(CompiledQuestion q, boolean[] asked, boolean[] hits, Verdict verdict) {
+        int proposed = pickFollowUp(q, asked, hits, verdict);
+        if (proposed < 0 || verdict == null || verdict.followUpIndex() == null || verdict.followUpShare() == null)
+            return proposed;
+        double[] missing = new double[asked.length];
+        double max = 0;
+        for (int j = 0; j < asked.length; j++) {
+            if (asked[j]) continue;
+            for (int p : q.followUps()[j].poolIdx()) if (!hits[p]) missing[j] += q.poolW()[p];
+            max = Math.max(max, missing[j]);
+        }
+        if (max == 0) return proposed;
+        int best = -1;
+        double bestScore = -1;
+        for (int i = 0; i < Math.min(verdict.followUpIndex().length, verdict.followUpShare().length); i++) {
+            int idx = verdict.followUpIndex()[i];
+            if (idx < 0 || idx >= asked.length || asked[idx]) continue;
+            double score = 0.7 * missing[idx] / max + 0.3 * verdict.followUpShare()[i];
+            if (score > bestScore) { bestScore = score; best = idx; }
+        }
+        return best < 0 ? proposed : best;
+    }
+
     /** Уточнение выбирает модель; если она не выбирала, — прежнее правило «бить в ещё не названное». */
     private int pickFollowUp(CompiledQuestion q, boolean[] asked, boolean[] hits, Verdict verdict) {
-        if (verdict.followUpIndex() != null && verdict.followUpShare() != null) {
+        if (verdict != null && verdict.followUpIndex() != null && verdict.followUpShare() != null) {
             int best = -1;
             double bestShare = -1;
-            for (int i = 0; i < verdict.followUpIndex().length; i++) {
+            for (int i = 0; i < Math.min(verdict.followUpIndex().length, verdict.followUpShare().length); i++) {
                 int idx = verdict.followUpIndex()[i];
                 if (idx < 0 || idx >= asked.length || asked[idx]) continue;
                 if (verdict.followUpShare()[i] > bestShare) {
@@ -118,7 +178,7 @@ public final class DecisionPolicy {
                     best = idx;
                 }
             }
-            return best;
+            if (best >= 0) return best;
         }
         int best = -1;
         double bestScore = -1;

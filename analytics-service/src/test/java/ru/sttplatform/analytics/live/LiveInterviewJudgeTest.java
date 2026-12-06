@@ -98,6 +98,7 @@ class LiveInterviewJudgeTest {
     }
 
     private static final String ANSWER = "джава это виртуальная машина она запускает программы а джи ди кей это для разработки там компилятор";
+    private static final String FULL_ANSWER = TestKb.get().questions()[0].question().reference();
 
     @Test
     void deferred_report_scores_updated_text_only_after_stop() {
@@ -165,7 +166,7 @@ class LiveInterviewJudgeTest {
 
     @Test
     void decision_waits_for_the_model_and_uses_its_verdict() {
-        Run r = new Run(ANSWER, 40, 5000);
+        Run r = new Run(FULL_ANSWER, 40, 5000);
         r.live.start();
         r.speak(40);
         r.frames(false, 30);                                           // 1,5 с тишины, а модель ещё не ответила
@@ -183,7 +184,7 @@ class LiveInterviewJudgeTest {
     }
 
     @Test
-    void weak_answer_by_the_models_verdict_gets_the_follow_up_the_model_chose() {
+    void weak_answer_by_the_models_verdict_gets_a_grounded_follow_up() {
         Run r = new Run(ANSWER, 40, 5000);
         r.live.start();
         r.speak(40);
@@ -192,12 +193,14 @@ class LiveInterviewJudgeTest {
         r.judge.decisions.get(0).complete(verdict(0.15));
         assertTrue(r.silenceUntilDecision(60) > 0);
         assertEquals("ASK_FOLLOW_UP", r.last("decision").get("action"));
-        assertEquals(TestKb.get().questions()[0].followUps()[1].text(), r.last("question").get("text"));
+        assertEquals("frida", r.last("decision").get("engine"));
+        assertTrue(java.util.Arrays.stream(TestKb.get().questions()[0].followUps())
+                .anyMatch(f -> f.text().equals(r.last("question").get("text"))));
     }
 
     @Test
     void fast_model_does_not_add_delay_beyond_the_usual_pause() {
-        Run r = new Run(ANSWER, 40, 5000);
+        Run r = new Run(FULL_ANSWER, 40, 5000);
         r.judge.immediate = verdict(0.95);
         r.live.start();
         r.speak(40);
@@ -258,7 +261,7 @@ class LiveInterviewJudgeTest {
 
     @Test
     void recovers_from_an_error_within_the_budget_and_uses_frida() {
-        Run r = new Run(ANSWER, 40, 8000);
+        Run r = new Run(FULL_ANSWER, 40, 8000);
         r.live.start();
         r.speak(40);
         r.frames(false, 12);

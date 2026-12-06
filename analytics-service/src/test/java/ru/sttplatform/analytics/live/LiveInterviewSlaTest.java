@@ -85,13 +85,13 @@ class LiveInterviewSlaTest {
     }
 
     @Test
-    void ignorance_is_decided_in_1050ms() {
+    void ignorance_gets_follow_up_after_1950ms() {
         SttSim sim = intern(null);
         answerAndWait(sim, IGNORANT);
         Map<String, Object> d = sim.last("decision");
-        assertEquals("NEXT_QUESTION", d.get("action"));
-        assertEquals("ignorance", d.get("reason"));
-        assertEquals(450 + 600, SttSim.silenceMsOf(d));
+        assertEquals("ASK_FOLLOW_UP", d.get("action"));
+        assertEquals("needs_detail", d.get("reason"));
+        assertEquals(450 + 1500, SttSim.silenceMsOf(d));
     }
 
     @Test
@@ -99,8 +99,8 @@ class LiveInterviewSlaTest {
         SttSim sim = intern(null);
         answerAndWait(sim, SHORT);
         Map<String, Object> d = sim.last("decision");
-        assertEquals("no_signal", d.get("reason"));
-        assertEquals(450 + 350 + 600, SttSim.silenceMsOf(d));    // <4 слов → +350 мс к концу ответа, затем +600
+        assertEquals("needs_detail", d.get("reason"));
+        assertEquals(450 + 350 + 1500, SttSim.silenceMsOf(d));
     }
 
     @Test
@@ -165,11 +165,12 @@ class LiveInterviewSlaTest {
     void fast_model_verdict_drives_the_decision_and_is_reported_in_the_event() {
         VirtualJudge judge = new VirtualJudge(300, MODEL_SUFFICIENT, false);
         SttSim sim = intern(judge);
-        answerAndWait(sim, PARTIAL);                           // правила сказали бы «уточнить», модель — «достаточно»
+        answerAndWait(sim, kb().questions()[0].question().reference());
         Map<String, Object> d = sim.last("decision");
         assertEquals("frida", d.get("engine"));
         assertEquals("NEXT_QUESTION", d.get("action"));
         assertEquals("sufficient", d.get("reason"));
+        assertEquals(100, d.get("lexicalCoveragePercent"));
         Map<?, ?> info = (Map<?, ?>) d.get("judge");
         assertEquals(2L, info.get("factsSaid"));
         assertEquals(2, info.get("factsTotal"));

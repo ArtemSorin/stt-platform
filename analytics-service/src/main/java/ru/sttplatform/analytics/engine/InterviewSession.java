@@ -44,11 +44,12 @@ public final class InterviewSession {
      * @param next следующий вопрос или {@code null} при завершении
      * @param analysis анализ текущего ответа
      * @param coverage покрытие эталонных понятий
+     * @param lexicalCoverage независимое лексическое покрытие
      * @param engine источник решения
      * @param verdict заключение модели или {@code null}
      * @version 1.0.0
      */
-    public record Step(Action action, String reason, Prompt next, AnswerAnalysis analysis, double coverage,
+    public record Step(Action action, String reason, Prompt next, AnswerAnalysis analysis, double coverage, double lexicalCoverage,
                        String engine, Verdict verdict) {}
 
     /** Состояние одной попытки ответа на вопрос.
@@ -195,7 +196,8 @@ public final class InterviewSession {
         att.answeredAt = java.time.Instant.now();
         att.verdict = v;
         att.scoring = null;
-        AnswerAnalysis a = analyzer.analyze(run.cq, att.text, run.hits).withVerdict(v);
+        AnswerAnalysis lexical = analyzer.analyze(run.cq, att.text, run.hits);
+        AnswerAnalysis a = lexical.withVerdict(v);
         att.analysis = a;
         double prev = run.lastCoverage;
         run.lastCoverage = a.coverage();
@@ -203,7 +205,7 @@ public final class InterviewSession {
         lastAttempt = att;
 
         DecisionPolicy.Decision d = policy.decide(run.cq, run.cq.level(), a, prev, run.followUpsUsed,
-                run.followUpAsked, run.hits, v);
+                run.followUpAsked, run.hits, v, lexical.coverage());
         att.reason = d.reason();
         if (d.followUp()) {
             att.action = "ASK_FOLLOW_UP";
@@ -216,19 +218,19 @@ public final class InterviewSession {
             Prompt p = new Prompt(run.cq.id(), pos + 1, plan.size(), run.cq.level().title,
                     run.cq.question().topic(), run.cq.followUps()[idx].text(), true, run.followUpsUsed,
                     run.cq.question().stableId(), followUpId(run.cq.question(), idx));
-            return new Step(Action.ASK_FOLLOW_UP, d.reason(), p, a, a.coverage(), engine(v), v);
+            return new Step(Action.ASK_FOLLOW_UP, d.reason(), p, a, a.coverage(), lexical.coverage(), engine(v), v);
         }
         pos++;
         if (pos >= plan.size()) {
             att.action = "FINISH";
             current = null;
             finished = true;
-            return new Step(Action.FINISH, d.reason(), null, a, a.coverage(), engine(v), v);
+            return new Step(Action.FINISH, d.reason(), null, a, a.coverage(), lexical.coverage(), engine(v), v);
         }
         att.action = "NEXT_QUESTION";
         current = new QuestionRun(plan.get(pos));
         runs.add(current);
-        return new Step(Action.NEXT_QUESTION, d.reason(), prompt(current, false, 0), a, a.coverage(), engine(v), v);
+        return new Step(Action.NEXT_QUESTION, d.reason(), prompt(current, false, 0), a, a.coverage(), lexical.coverage(), engine(v), v);
     }
 
     // ------------------------------------------------------------------ предварительное решение и откат
@@ -237,13 +239,14 @@ public final class InterviewSession {
      * @param followUp требуется ли уточнение
      * @param reason причина решения
      * @param coverage покрытие понятий эталона
+     * @param lexicalCoverage независимое лексическое покрытие
      * @param words число слов в тексте
      * @param followUpQuestion текст уточнения или {@code null}
      * @param engine источник предварительного решения
      * @param verdict заключение модели или {@code null}
      * @version 1.0.0
      */
-    public record Peek(boolean followUp, String reason, double coverage, int words, String followUpQuestion,
+    public record Peek(boolean followUp, String reason, double coverage, double lexicalCoverage, int words, String followUpQuestion,
                        String engine, Verdict verdict) {}
 
     /**
@@ -264,16 +267,17 @@ public final class InterviewSession {
      * @return что решила бы система; сессию не меняет
      */
     public synchronized Peek peek(String text, Verdict v) {
-        if (current == null) return new Peek(false, "finished", 0, 0, null, engine(v), v);
+        if (current == null) return new Peek(false, "finished", 0, 0, 0, null, engine(v), v);
         QuestionRun run = current;
         boolean[] hits = run.hits.clone();
-        AnswerAnalysis a = analyzer.analyze(run.cq, text == null ? "" : text, hits).withVerdict(v);
+        AnswerAnalysis lexical = analyzer.analyze(run.cq, text == null ? "" : text, hits);
+        AnswerAnalysis a = lexical.withVerdict(v);
         DecisionPolicy.Decision d = policy.decide(run.cq, run.cq.level(), a, run.lastCoverage, run.followUpsUsed,
-                run.followUpAsked, hits, v);
+                run.followUpAsked, hits, v, lexical.coverage());
         String followUp = d.followUp() && d.followUpIndex() >= 0
                 && d.followUpIndex() < run.cq.followUps().length
                 ? run.cq.followUps()[d.followUpIndex()].text() : null;
-        return new Peek(d.followUp(), d.reason(), a.coverage(), a.words(), followUp, engine(v), v);
+        return new Peek(d.followUp(), d.reason(), a.coverage(), lexical.coverage(), a.words(), followUp, engine(v), v);
     }
 
     /** Состояние до последнего submit(): позволяет отменить решение, если человек всё-таки продолжил отвечать.

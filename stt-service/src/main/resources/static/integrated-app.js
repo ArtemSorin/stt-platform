@@ -265,7 +265,7 @@ function render(status) {
   const preview = integration.preview;
   if (preview) {
     const previewKey = [preview.recognized, preview.coveragePercent, preview.reason, preview.suggestedFollowUp].join('|');
-    $('preview').textContent = `Предварительно · ${actionText(preview.action)} · покрытие ${preview.coveragePercent}% · ${preview.answerWords} слов · ${preview.reason || ''}`
+    $('preview').textContent = `Предварительно · ${actionText(preview.action)} · ${preview.engine === 'frida' ? 'оценка FRIDA' : 'покрытие'} ${preview.coveragePercent}%${preview.engine === 'frida' && preview.lexicalCoveragePercent != null ? ` · совпадение с эталоном ${preview.lexicalCoveragePercent}%` : ''} · ${preview.answerWords} слов · ${preview.reason || ''}`
       + (preview.suggestedFollowUp ? ` · Уточнить: ${preview.suggestedFollowUp}` : '')
       + (preview.end_to_preview_ms != null ? ` · ${preview.end_to_preview_ms} мс` : '');
     if (previewKey !== lastPreviewKey) { lastPreviewKey = previewKey; log(`Предварительная подсказка: ${actionText(preview.action)}, ${preview.coveragePercent}%`); }
@@ -280,7 +280,7 @@ function render(status) {
   }
   if (integration.decision) {
     const d = integration.decision, t = d.timing || {};
-    $('decision').textContent = `${actionText(d.action)} · ${d.reason || ''} · покрытие ${d.coveragePercent ?? '—'}% · ${d.answerWords ?? '—'} слов · решение ${t.serverMs ?? '—'} мс внутри STT-сервиса`
+    $('decision').textContent = `${actionText(d.action)} · ${d.reason || ''} · ${d.engine === 'frida' ? 'оценка FRIDA' : 'покрытие'} ${d.coveragePercent ?? '—'}%${d.engine === 'frida' && d.lexicalCoveragePercent != null ? ` · совпадение с эталоном ${d.lexicalCoveragePercent}%` : ''} · ${d.answerWords ?? '—'} слов · решение ${t.serverMs ?? '—'} мс внутри STT-сервиса`
       + (d.end_to_decision_ms != null ? ` · от конца речи ${d.end_to_decision_ms} мс` : '');
     if (d.event_id && d.event_id !== lastDecision) {
       lastDecision = d.event_id;

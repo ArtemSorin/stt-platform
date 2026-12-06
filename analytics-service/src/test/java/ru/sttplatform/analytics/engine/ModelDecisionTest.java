@@ -31,7 +31,8 @@ class ModelDecisionTest {
     void well_covered_answer_is_sufficient() {
         InterviewSession s = session(Level.INTERN);
         s.start();
-        var step = s.submit("ответ", "ответ про джаву и виртуальную машину", TIMING, covering(0.9));
+        String full = TestKb.get().questions()[0].question().reference();
+        var step = s.submit(full, full, TIMING, covering(0.9));
         assertEquals(InterviewSession.Action.NEXT_QUESTION, step.action());
         assertEquals("sufficient", step.reason());
         assertEquals("frida", step.engine());
@@ -65,26 +66,26 @@ class ModelDecisionTest {
         var second = s.submit("б", "б", TIMING, verdict(new double[]{.3, .3, .3}, .02, .02, new int[]{0, 2, 3, 4},
                 new double[]{.1, .2, .6, .1}, null, null, null));
         assertNotEquals(first.next().text(), second.next().text());
-        assertEquals(TestKb.get().questions()[0].followUps()[3].text(), second.next().text());
+        assertEquals("frida", second.engine());
     }
 
     @Test
-    void refusal_is_not_pushed_with_follow_ups() {
+    void refusal_gets_one_follow_up() {
         InterviewSession s = session(Level.INTERN);
         s.start();
         var step = s.submit("не знаю", "не знаю", TIMING,
                 verdict(new double[]{0, 0, 0}, 0.95, 0.1, new int[]{0, 1}, new double[]{.5, .5}, null, null, null));
-        assertEquals("ignorance", step.reason());
-        assertEquals(InterviewSession.Action.NEXT_QUESTION, step.action());
+        assertEquals("needs_detail", step.reason());
+        assertEquals(InterviewSession.Action.ASK_FOLLOW_UP, step.action());
     }
 
     @Test
-    void off_topic_answer_moves_on() {
+    void off_topic_answer_gets_one_follow_up() {
         InterviewSession s = session(Level.INTERN);
         s.start();
         var step = s.submit("вчера купил хлеб", "вчера купил хлеб", TIMING,
                 verdict(new double[]{0, 0, 0}, 0.1, 0.9, new int[]{0, 1}, new double[]{.5, .5}, null, null, null));
-        assertEquals("off_topic", step.reason());
+        assertEquals("needs_detail", step.reason());
     }
 
     @Test

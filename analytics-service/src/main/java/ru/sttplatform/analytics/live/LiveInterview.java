@@ -383,6 +383,7 @@ public final class LiveInterview {
         event.put("reason", peek.reason());
         event.put("engine", peek.engine());
         event.put("coveragePercent", (int) Math.round(peek.coverage() * 100));
+        event.put("lexicalCoveragePercent", (int) Math.round(peek.lexicalCoverage() * 100));
         event.put("answerWords", peek.words());
         event.put("recognized", displayText);
         event.put("suggestedFollowUp", peek.followUpQuestion());
@@ -724,6 +725,7 @@ public final class LiveInterview {
         decision.put("engine", step.engine());
         if (verdict != null) decision.put("judge", judgeInfo(verdict));
         decision.put("coveragePercent", (int) Math.round(step.coverage() * 100));
+        decision.put("lexicalCoveragePercent", (int) Math.round(step.lexicalCoverage() * 100));
         decision.put("answerWords", step.analysis().words());
         decision.put("recognized", display);
         decision.put("answerId", committedAnswerId);
