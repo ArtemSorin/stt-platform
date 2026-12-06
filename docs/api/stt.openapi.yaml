@@ -41,7 +41,11 @@ paths:
                   audioStatus: {type: string, enum: [pending, saved, error, unavailable]}
                   reportStatus: {type: string, enum: [pending, processing, ready, error, unavailable]}
                   finalizationStatus: {type: string, enum: [waiting_inputs, pending, running, retry_wait, ready, failed], description: Отсутствует у старых интервью без задания.}
-                  artifacts: {type: array, items: {type: string}}
+                  artifacts:
+                    type: array
+                    items:
+                      type: string
+                      description: report_xlsx остаётся тем же артефактом; новые Java-отчёты заполняют шаблон IT One. JSON, записи и транскрипции сохраняются отдельно.
         '404': {description: Интервью не зарегистрировано или архив отключён}
         '500': {description: Реестр недоступен}
   /api/interviews/{id}/artifacts/{kind}:
@@ -57,10 +61,13 @@ paths:
         - name: kind
           in: path
           required: true
-          schema: {type: string, enum: [audio_wav, audio_mono_wav, report_xlsx, report_json, transcript_md, transcript_timed_md, transcripts_zip]}
+          schema:
+            type: string
+            enum: [audio_wav, audio_mono_wav, report_xlsx, report_json, transcript_md, transcript_timed_md, transcripts_zip]
+            description: report_xlsx — готовая книга интервью; report_json и транскрипции доступны теми же ключами.
       responses:
         '200':
-          description: Файл из приватного хранилища
+          description: Файл из приватного хранилища; `report_xlsx` и остальные опубликованные артефакты скачиваются прежним маршрутом.
           content:
             application/octet-stream:
               schema: {type: string, format: binary}
@@ -396,7 +403,7 @@ paths:
             type: string
       responses:
         '200':
-          description: XLSX-отчёт
+          description: XLSX-отчёт через прежний маршрут. Новые отчёты по Java-банку используют шаблон IT One.
           content:
             application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
               schema:

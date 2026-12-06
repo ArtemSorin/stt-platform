@@ -70,6 +70,7 @@ public final class InterviewSession {
         Verdict verdict;   // быстрая оценка модели, по которой принято решение
         Verdict scoring;   // фоновая оценка по критериям для отчёта (по самому точному тексту)
         Verdict followUpScoring;
+        boolean transcriptIncomplete;
 
         Attempt(String promptText) {
             this.promptText = promptText;
@@ -304,6 +305,7 @@ public final class InterviewSession {
         final java.time.Instant answeredAt;
         final int rank;
         final Verdict verdict, scoring;
+        final boolean transcriptIncomplete;
 
         Snapshot(QuestionRun run, Attempt att, InterviewSession s) {
             this.run = run;
@@ -330,6 +332,7 @@ public final class InterviewSession {
             this.rank = att.rank;
             this.verdict = att.verdict;
             this.scoring = att.scoring;
+            this.transcriptIncomplete = att.transcriptIncomplete;
         }
     }
 
@@ -365,6 +368,7 @@ public final class InterviewSession {
         att.rank = s.rank;
         att.verdict = s.verdict;
         att.scoring = s.scoring;
+        att.transcriptIncomplete = s.transcriptIncomplete;
         int idx = run.attempts.indexOf(att);
         if (idx <= 0) return prompt(run, false, 0);
         return new Prompt(run.cq.id(), pos + 1, plan.size(), run.cq.level().title, run.cq.question().topic(),
@@ -633,10 +637,24 @@ public final class InterviewSession {
      * @param whisper получен ли текст из итогового Whisper
      * @throws IllegalArgumentException если входные данные отсутствуют */
     public synchronized void replaceFinalAnswer(AttemptRef ref, String text, String display, boolean whisper) {
+        replaceFinalAnswer(ref, text, display, whisper, false);
+    }
+
+    /** Заменяет live-текст итоговой расшифровкой и сохраняет качество именно этой попытки.
+     * @param ref ссылка на попытку
+     * @param text нормализованный текст
+     * @param display текст для отображения
+     * @param whisper получен ли текст из итогового Whisper
+     * @param transcriptIncomplete есть ли в расшифровке спорные или нераспознанные участки
+     * @throws IllegalArgumentException если входные данные отсутствуют
+     */
+    public synchronized void replaceFinalAnswer(AttemptRef ref, String text, String display, boolean whisper,
+                                                boolean transcriptIncomplete) {
         if (ref == null || text == null || display == null) throw new IllegalArgumentException("Нет итогового ответа");
         ref.attempt.text = text;
         ref.attempt.display = display;
         ref.attempt.rank = whisper ? 2 : 1;
+        ref.attempt.transcriptIncomplete = transcriptIncomplete;
         ref.attempt.verdict = null;
         ref.attempt.scoring = null;
         ref.run.recompute(analyzer);
@@ -749,6 +767,7 @@ public final class InterviewSession {
         java.util.Set<Integer> termsAll = new java.util.LinkedHashSet<>();
         java.util.Set<Integer> slangAll = new java.util.LinkedHashSet<>();
         List<InterviewDetails.QuestionDetail> out = new ArrayList<>();
+        java.util.Map<String, InterviewDetails.QuestionDetail> detailsByQuestion = new java.util.HashMap<>();
         int number = 0;
         for (QuestionRun r : answered) {
             InterviewScorer.RunScore rs = InterviewScorer.scoreRun(kb, r);
@@ -794,20 +813,44 @@ public final class InterviewSession {
                 attempts.add(new InterviewDetails.AttemptDetail(isFu, isFu ? fu : 0, a.promptText,
                         a.display == null || a.display.isBlank() ? a.text : a.display, a.answered, src, w,
                         t.latencyMs(), t.speechMs(), wpm, sp, a.analysis == null ? 0 : a.analysis.coverage(),
-                        a.action, a.reason, a.answeredAt, a.followUpScoring));
+                        a.action, a.reason, a.answeredAt, a.followUpScoring, a.transcriptIncomplete));
             }
-            out.add(new InterviewDetails.QuestionDetail(number, cq.level().title, cq.question().topic(),
+            InterviewDetails.QuestionDetail detail = new InterviewDetails.QuestionDetail(number, cq.level().title, cq.question().topic(),
                     cq.question().text(), cq.question().reference(), cq.question().notes(), fus, attempts, concepts,
                     rs.coverage(), rs.completeness(), rs.technical(), rs.terminology(), rs.speed(),
-                    terms, slang, rs.hedge(), rs.words(), comment(r, rs)));
+                    terms, slang, rs.hedge(), rs.words(), comment(r, rs), rs.verdict());
+            out.add(detail);
+            detailsByQuestion.put(cq.question().stableId(), detail);
         }
         List<String> termNames = new ArrayList<>();
         for (int id : termsAll) termNames.add(kb.label(id));
         List<String> slangNames = new ArrayList<>();
         for (int id : slangAll) slangNames.add(kb.label(id));
+        java.util.Set<String> plannedIds = new java.util.HashSet<>();
+        for (CompiledQuestion cq : plan) plannedIds.add(cq.question().stableId());
+        java.util.Map<String, QuestionRun> runsByQuestion = new java.util.HashMap<>();
+        for (QuestionRun run : runs) runsByQuestion.put(run.cq.question().stableId(), run);
+        List<InterviewDetails.ReportQuestion> reportQuestions = new ArrayList<>();
+        for (CompiledQuestion cq : kb.questions()) {
+            String id = cq.question().stableId();
+            QuestionRun run = runsByQuestion.get(id);
+            InterviewDetails.AnswerState state = !plannedIds.contains(id)
+                    ? InterviewDetails.AnswerState.NOT_SELECTED
+                    : run == null ? InterviewDetails.AnswerState.NOT_ASKED
+                    : run.attempts.isEmpty() || !run.attempts.get(0).answered
+                    ? InterviewDetails.AnswerState.SKIPPED : InterviewDetails.AnswerState.ANSWERED;
+            List<InterviewDetails.FollowUpInfo> followUps = new ArrayList<>();
+            for (int i = 0; i < cq.question().followUps().size(); i++) {
+                boolean asked = run != null && i < run.followUpAsked.length && run.followUpAsked[i];
+                followUps.add(new InterviewDetails.FollowUpInfo(cq.question().followUps().get(i), asked));
+            }
+            reportQuestions.add(new InterviewDetails.ReportQuestion(id, cq.level().title, cq.question().topic(),
+                    cq.question().text(), cq.question().reference(), cq.question().notes(), followUps, state,
+                    detailsByQuestion.get(id)));
+        }
         return new InterviewDetails(candidate, String.join(", ", levels), startedAt, java.time.Instant.now(),
                 !finished, plan.size(), rep.answeredQuestions(), rep, out, termNames, slangNames,
-                settings == null ? java.util.Map.of() : settings);
+                settings == null ? java.util.Map.of() : settings, kb.bankVersion(), reportQuestions);
     }
 
     /** Короткий комментарий системы по вопросу: почему приняты такие решения и что бросилось в глаза. */

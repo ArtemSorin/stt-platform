@@ -8,6 +8,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 
 /**
  * Всё, что можно посчитать заранее, считается здесь один раз при старте:
@@ -35,6 +40,7 @@ public final class InterviewKnowledge {
 
     private CompiledQuestion[] compiled;
     private final Map<Integer, CompiledQuestion> byId = new HashMap<>();
+    private String bankVersion;
     private AnswerAnalyzer analyzer;
     private TermNormalizer normalizer;
     private SpokenText spoken = new SpokenText(new HashMap<>());
@@ -52,6 +58,7 @@ public final class InterviewKnowledge {
      */
     public static InterviewKnowledge build(List<Question> questions, Glossary glossary) {
         InterviewKnowledge kb = new InterviewKnowledge();
+        kb.bankVersion = fingerprint(questions);
         List<String> labels = new ArrayList<>();
         List<Byte> kinds = new ArrayList<>();
         long[] h = new long[64];
@@ -139,6 +146,43 @@ public final class InterviewKnowledge {
         kb.analyzer = new AnswerAnalyzer(kb);
         kb.normalizer = new TermNormalizer(glossary);
         return kb;
+    }
+
+    /** Возвращает SHA-256 содержимого банка, закреплённого за этой сессией.
+     * @return версия в формате {@code sha256:<hex>}
+     */
+    public String bankVersion() {
+        return bankVersion;
+    }
+
+    private static String fingerprint(List<Question> questions) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            for (Question question : questions) {
+                hashField(digest, Integer.toString(question.id()));
+                hashField(digest, question.stableId());
+                hashField(digest, question.level().title);
+                hashField(digest, question.topic());
+                hashField(digest, question.text());
+                hashField(digest, question.reference());
+                hashField(digest, question.notes());
+                for (String followUp : question.followUps()) hashField(digest, followUp);
+                for (QuestionCatalog.FollowUp followUp : question.followUpDetails()) {
+                    hashField(digest, followUp.id());
+                    hashField(digest, followUp.reference());
+                    hashField(digest, followUp.notes());
+                }
+            }
+            return "sha256:" + HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 недоступен", impossible);
+        }
+    }
+
+    private static void hashField(MessageDigest digest, String value) {
+        byte[] bytes = (value == null ? "" : value).getBytes(StandardCharsets.UTF_8);
+        digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(bytes.length).array());
+        digest.update(bytes);
     }
 
     private static void addAll(Set<Integer> set, int[] ids) {
