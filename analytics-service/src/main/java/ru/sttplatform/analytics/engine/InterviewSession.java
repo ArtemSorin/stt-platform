@@ -800,6 +800,7 @@ public final class InterviewSession {
             }
 
             List<InterviewDetails.AttemptDetail> attempts = new ArrayList<>();
+            boolean[] bankHits = new boolean[cq.poolSize()];
             int fu = 0;
             for (int i = 0; i < r.attempts.size(); i++) {
                 Attempt a = r.attempts.get(i);
@@ -809,11 +810,12 @@ public final class InterviewSession {
                 int w = a.analysis == null ? 0 : a.analysis.words();
                 Double wpm = (a.answered && w > 0 && t.speechMs() >= 2000) ? w / (t.speechMs() / 60000.0) : null;
                 double sp = a.answered ? InterviewScorer.speedOf(w, t) : 0;
+                double bankCoverageAfter = a.answered ? analyzer.analyze(cq, a.text, bankHits).coverage() : 0;
                 String src = a.rank >= 2 ? "Whisper" : a.rank == 1 ? "Vosk" : "Vosk (быстрый)";
                 attempts.add(new InterviewDetails.AttemptDetail(isFu, isFu ? fu : 0, a.promptText,
                         a.display == null || a.display.isBlank() ? a.text : a.display, a.answered, src, w,
                         t.latencyMs(), t.speechMs(), wpm, sp, a.analysis == null ? 0 : a.analysis.coverage(),
-                        a.action, a.reason, a.answeredAt, a.followUpScoring, a.transcriptIncomplete));
+                        a.action, a.reason, a.answeredAt, a.followUpScoring, a.transcriptIncomplete, bankCoverageAfter));
             }
             InterviewDetails.QuestionDetail detail = new InterviewDetails.QuestionDetail(number, cq.level().title, cq.question().topic(),
                     cq.question().text(), cq.question().reference(), cq.question().notes(), fus, attempts, concepts,

@@ -74,11 +74,24 @@ class ItOneAssessmentTest {
         assertTrue(ItOneAssessment.evaluate(unasked).comment().contains("Не задан"));
     }
 
+    @Test
+    void explicit_admission_with_low_bank_coverage_caps_an_overconfident_frida_grade() {
+        var result = ItOneAssessment.evaluate(question(verdict(0.95), "Я ничего об этом не знаю", false, 0.0));
+        assertEquals(1, result.score());
+        assertEquals(ItOneAssessment.EvidenceSource.FRIDA, result.source());
+        assertTrue(result.comment().contains("явным признанием незнания"));
+    }
+
     private static InterviewDetails.ReportQuestion question(Verdict verdict, String answer, boolean incomplete) {
+        return question(verdict, answer, incomplete, 0.7);
+    }
+
+    private static InterviewDetails.ReportQuestion question(Verdict verdict, String answer, boolean incomplete,
+                                                              double bankCoverage) {
         var attempt = new InterviewDetails.AttemptDetail(false, 0, "Вопрос", answer, true, "Whisper", 8,
-                100, 1000, null, 0, 0.7, "NEXT_QUESTION", "sufficient", Instant.now(), null, incomplete);
+                100, 1000, null, 0, bankCoverage, "NEXT_QUESTION", "sufficient", Instant.now(), null, incomplete);
         var detail = new InterviewDetails.QuestionDetail(1, "Стажёр", "Java Core", "Вопрос", "Эталон",
-                "Критерии", List.of(), List.of(attempt), List.of(), 0.7, 7.5, 8.5, 6.0, 5.0,
+                "Критерии", List.of(), List.of(attempt), List.of(), bankCoverage, 7.5, 8.5, 6.0, 5.0,
                 List.of(), List.of(), 0, 8, "", verdict);
         return new InterviewDetails.ReportQuestion("Q001", "Стажёр", "Java Core", "Вопрос", "Эталон",
                 "Критерии", List.of(), InterviewDetails.AnswerState.ANSWERED, detail);

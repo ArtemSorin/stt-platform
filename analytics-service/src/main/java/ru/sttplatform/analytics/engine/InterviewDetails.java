@@ -154,18 +154,29 @@ public record InterviewDetails(String candidate, String levels, Instant startedA
      * @param answeredAt время фиксации ответа
      * @param followUpScoring отдельная оценка уточнения или null
      * @param transcriptIncomplete отмечено ли распознавание ответа как неполное
+     * @param bankCoverageAfter лексическое покрытие банка после этой попытки, без подмены оценкой FRIDA
      * @version 1.0.0
      */
     public record AttemptDetail(boolean followUp, int followUpNumber, String prompt, String answer, boolean answered,
                                 String source, int words, long latencyMs, long speechMs, Double wpm,
                                 double speedScore, double coverageAfter, String action, String reason,
-                                Instant answeredAt, Verdict followUpScoring, boolean transcriptIncomplete) {
+                                Instant answeredAt, Verdict followUpScoring, boolean transcriptIncomplete,
+                                double bankCoverageAfter) {
+        public AttemptDetail(boolean followUp, int followUpNumber, String prompt, String answer, boolean answered,
+                             String source, int words, long latencyMs, long speechMs, Double wpm,
+                             double speedScore, double coverageAfter, String action, String reason,
+                             Instant answeredAt, Verdict followUpScoring, boolean transcriptIncomplete) {
+            this(followUp, followUpNumber, prompt, answer, answered, source, words, latencyMs, speechMs, wpm,
+                    speedScore, coverageAfter, action, reason, answeredAt, followUpScoring, transcriptIncomplete,
+                    coverageAfter);
+        }
+
         public AttemptDetail(boolean followUp, int followUpNumber, String prompt, String answer, boolean answered,
                              String source, int words, long latencyMs, long speechMs, Double wpm,
                              double speedScore, double coverageAfter, String action, String reason,
                              Instant answeredAt, Verdict followUpScoring) {
             this(followUp, followUpNumber, prompt, answer, answered, source, words, latencyMs, speechMs, wpm,
-                    speedScore, coverageAfter, action, reason, answeredAt, followUpScoring, false);
+                    speedScore, coverageAfter, action, reason, answeredAt, followUpScoring, false, coverageAfter);
         }
     }
 

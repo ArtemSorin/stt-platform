@@ -42,7 +42,9 @@ public final class ItOneAssessment {
             if (verdict != null && verdict.hasFacts() && "frida".equalsIgnoreCase(verdict.source()))
                 verdicts.add(verdict);
         }
-        if (!verdicts.isEmpty()) return fromFrida(verdicts, answered, detail.terminology());
+        double bankCoverage = answered.stream().mapToDouble(InterviewDetails.AttemptDetail::bankCoverageAfter).max().orElse(0);
+        if (!verdicts.isEmpty())
+            return fromFrida(verdicts, answered, detail.terminology(), explicitAdmission, bankCoverage);
 
         if (answered.stream().anyMatch(InterviewDetails.AttemptDetail::transcriptIncomplete))
             return insufficient("Финальная транскрипция отмечена как неполная, а FRIDA не вернула пригодную оценку", answered.size());
@@ -58,7 +60,7 @@ public final class ItOneAssessment {
     }
 
     private static Result fromFrida(List<Verdict> verdicts, List<InterviewDetails.AttemptDetail> answered,
-                                    double terminology) {
+                                    double terminology, boolean explicitAdmission, double bankCoverage) {
         double qualitySum = 0;
         double coverageSum = 0;
         double completenessSum = 0;
@@ -84,8 +86,10 @@ public final class ItOneAssessment {
                 correctnessCount++;
             }
             double quality = weighted / weights;
-            if (((verdict.ignorance() != null && verdict.ignorance() >= 0.60)
-                    || (verdict.offTopic() != null && verdict.offTopic() >= 0.60)) && coverage < 0.25)
+            boolean modelFlagsPoorAnswer = ((verdict.ignorance() != null && verdict.ignorance() >= 0.60)
+                    || (verdict.offTopic() != null && verdict.offTopic() >= 0.60)) && coverage < 0.25;
+            boolean textAndBankConfirmNoKnowledge = explicitAdmission && bankCoverage < 0.25;
+            if (modelFlagsPoorAnswer || textAndBankConfirmNoKnowledge)
                 quality = Math.min(quality, 0.10);
             qualitySum += clamp(quality);
             coverageSum += coverage;
@@ -105,6 +109,8 @@ public final class ItOneAssessment {
         if (correctnessCount > 0) metrics += String.format(Locale.ROOT, ", точность %.0f%%", correctnessSum / correctnessCount * 100);
         if (Double.isFinite(terminology)) metrics += String.format(Locale.ROOT, ", терминология по общему отчёту %.0f%%", terminology * 10);
         String comment = provenance + ": " + score + "/5; " + metrics + ".";
+        if (explicitAdmission && bankCoverage < 0.25)
+            comment += " Оценка ограничена явным признанием незнания при низком покрытии банка.";
         if (answered.stream().anyMatch(InterviewDetails.AttemptDetail::transcriptIncomplete))
             comment += " Транскрипция помечена как неполная.";
         return new Result(score, source, comment, quality, verdicts.size(), answered.size());
