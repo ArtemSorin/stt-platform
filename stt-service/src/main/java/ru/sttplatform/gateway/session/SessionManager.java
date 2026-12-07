@@ -39,6 +39,7 @@ import java.util.UUID;
 public class SessionManager {
     private static final Logger log = LoggerFactory.getLogger(SessionManager.class);
     private static final Set<String> TERMINAL = Set.of("finished", "error");
+    private static final Set<String> FALLBACK_REASONS = Set.of("queue_overflow", "model_failure");
 
     /** Состояние интервью на стороне STT-сервиса.
      * @version 1.0.0
@@ -48,9 +49,10 @@ public class SessionManager {
         final boolean testMode;
         Orchestrator orchestrator;
         DiarizationSession diarization;
-        long expectedEnrollSequence, expectedLiveSequence, acceptedSamples;
+        long expectedEnrollSequence, expectedLiveSequence;
+        volatile long acceptedSamples;
         String audioMode = "mono";
-        volatile boolean finalizing, done;
+        volatile boolean finalizing, done, fallbackActivated;
         volatile String phase = "enrolling";
         volatile String failure;
         volatile boolean transcriptReady;
@@ -284,10 +286,6 @@ public class SessionManager {
         if (!a.testMode) {
             try {
                 requireDiarization(a).liveAudio(pcm);
-                if ("degraded".equals(requireDiarization(a).phase())) {
-                    a.phase = "degraded";
-                    a.orchestrator.enableDiarizationFallback();
-                }
             } catch (SessionException | ApiException e) {
                 stopWithError(a, "Передача звука в диаризацию остановилась: " + e.getMessage());
                 throw new ApiException(409, a.failure);
@@ -302,6 +300,9 @@ public class SessionManager {
             throw new ApiException(409, a.failure);
         }
         a.acceptedSamples += pcm.length / 2;
+        // Переполнение может указывать на кадр внутри текущего клиентского пакета.
+        // Подключаем резерв только после записи всего пакета в общий аудиотракт.
+        if (!a.testMode) activateFallbackIfRequired(a, requireDiarization(a).status(a.id));
     }
 
     /**
@@ -395,6 +396,7 @@ public class SessionManager {
         if (a == null || !a.id.equals(result.get("session_id"))) return result;
         String phase = String.valueOf(result.get("phase"));
         a.phase = phase;
+        activateFallbackIfRequired(a, result);
         Orchestrator orchestrator = a.orchestrator;
         if (orchestrator != null) {
             result.put("integration", integrationStatus(a));
@@ -447,7 +449,10 @@ public class SessionManager {
         String type = event.path("type").asText();
         Orchestrator orchestrator = a.orchestrator;
         if (orchestrator == null) return;
-        if ("diarization".equals(type)) {
+        if ("degraded".equals(type)) {
+            activateFallbackIfRequired(a, Json.map("fallback_reason", event.path("reason").asText(),
+                    "fallback_start_sample", event.path("start_sample").asLong(-1)));
+        } else if ("diarization".equals(type)) {
             orchestrator.onDiarization(rows(event.path("segments")), rows(event.path("active_segments")),
                     event.path("audio_seconds").asDouble(), false);
         } else if ("error".equals(type)) {
@@ -482,7 +487,9 @@ public class SessionManager {
             if (bridgeError != null && !a.done) {
                 stopWithError(a, "Ошибка внутренней передачи аудио/событий: " + bridgeError);
             }
-            String phase = String.valueOf(requireDiarization(a).status(a.id).get("phase"));
+            Map<String, Object> status = requireDiarization(a).status(a.id);
+            activateFallbackIfRequired(a, status);
+            String phase = String.valueOf(status.get("phase"));
             a.phase = phase;
             if ("stopping".equals(phase) || TERMINAL.contains(phase)) {
                 a.finalizing = true;
@@ -521,10 +528,13 @@ public class SessionManager {
                 Thread.sleep(200);
             }
             boolean complete = "finished".equals(String.valueOf(status.get("phase")));
-            if (!complete && a.failure == null) a.failure = "Диаризация не завершилась успешно; роли системного канала не определены.";
+            boolean fallback = FALLBACK_REASONS.contains(String.valueOf(status.get("fallback_reason")));
+            boolean rolesAvailable = complete || fallback;
+            if (!rolesAvailable && a.failure == null)
+                a.failure = "Диаризация не завершилась успешно; роли системного канала не определены.";
             double audioSeconds = status.get("audio_seconds") instanceof Number n ? n.doubleValue() : 0;
             requireDiarization(a).setListener(null);
-            a.orchestrator.finish(audioSeconds, complete ? requireDiarization(a).segments() : List.of(), complete);
+            a.orchestrator.finish(audioSeconds, rolesAvailable ? requireDiarization(a).segments() : List.of(), rolesAvailable);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             a.failure = "Завершение интервью прервано.";
@@ -587,6 +597,26 @@ public class SessionManager {
             requireDiarization(a).requestStop("capture_error");
         } catch (RuntimeException error) {
             log.warn("Остановка диаризации: {}", error.toString());
+        }
+    }
+
+    /** Переходит в резерв только при одной из двух причин, опубликованных сессией диаризации.
+     * @param a активное интервью
+     * @param status актуальное состояние диаризации или событие о переходе
+     */
+    private void activateFallbackIfRequired(Active a, Map<String, Object> status) {
+        Object reasonValue = status.get("fallback_reason");
+        if (a.testMode || !(reasonValue instanceof String reason) || !FALLBACK_REASONS.contains(reason)) return;
+        Object boundaryValue = status.get("fallback_start_sample");
+        if (!(boundaryValue instanceof Number boundary) || boundary.longValue() < 0) return;
+        synchronized (a) {
+            // Событие queue_overflow публикуется до передачи текущего пакета в Orchestrator.
+            // До принятия этих сэмплов граница резерва ещё не лежит на его временной шкале.
+            if (boundary.longValue() > a.acceptedSamples) return;
+            if (a.fallbackActivated || a.done || a.finalizing) return;
+            a.fallbackActivated = true;
+            a.phase = "degraded";
+            a.orchestrator.enableDiarizationFallback(reason, boundary.longValue());
         }
     }
 

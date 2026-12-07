@@ -87,8 +87,12 @@ class OrchestratorPipelineTest {
     // ---------------------------------------------------------------- вспомогательные
 
     private static byte[] voiced() {
-        byte[] b = new byte[FRAME_BYTES];
-        for (int i = 0; i < FRAME_BYTES / 2; i++) {
+        return voiced(FRAME_BYTES);
+    }
+
+    private static byte[] voiced(int bytes) {
+        byte[] b = new byte[bytes];
+        for (int i = 0; i < bytes / 2; i++) {
             short s = (short) Math.round(6000 * Math.sin(2 * Math.PI * 220 * i / 16_000.0));
             b[2 * i] = (byte) (s & 0xff);
             b[2 * i + 1] = (byte) ((s >> 8) & 0xff);
@@ -147,7 +151,7 @@ class OrchestratorPipelineTest {
     // ---------------------------------------------------------------- тесты
 
     @Test
-    void stalled_diarization_releases_audio_and_keeps_interview_running() throws Exception {
+    void delayed_roles_are_held_and_only_confirmed_candidate_audio_reaches_vad() throws Exception {
         try (var separateStt = new MiniWsServer(); var separateAnalytics = new MiniWsServer()) {
             var frames = new CopyOnWriteArrayList<JsonNode>();
             separateAnalytics.onText = (connection, text) -> {
@@ -170,24 +174,73 @@ class OrchestratorPipelineTest {
                         assertTrue(await(() -> sttPeer.binaries.size() >= expected, 3000));
                     }
                 }
-                assertTrue(await(() -> frames.stream().anyMatch(frame ->
-                        "frame".equals(frame.path("type").asText())
-                                && "SPEAKING".equals(frame.path("vadState").asText())), 3000));
-                assertTrue(String.valueOf(separate.status().get("candidate_warning")).contains("другие голоса"));
+                assertFalse(frames.stream().anyMatch(frame -> "frame".equals(frame.path("type").asText())
+                        && "SPEAKING".equals(frame.path("vadState").asText())),
+                        "неподтверждённая речь не должна менять VAD после прежнего 8-секундного предела");
+                assertNull(separate.status().get("candidate_warning"));
                 assertNull(separate.status().get("bridge_error"));
-                separate.onDiarization(List.of(Map.of("start", 0.0, "end", 12.0,
-                        "label", "Кандидат", "source_speaker_id", "1")), List.of(), 12.0, false);
+                sttPeer.sendText(Json.write(Json.map("type", "final", "text", "ответ кандидата голос интервьюера",
+                        "words", List.of(Json.map("word", "ответ", "start", .2, "end", .4),
+                                Json.map("word", "кандидата", "start", .4, "end", .6),
+                                Json.map("word", "интервьюера", "start", 6.2, "end", 6.6)))));
+                assertTrue(await(() -> !frames.isEmpty(), 3000));
+                separate.onDiarization(List.of(
+                        Map.of("start", 0.0, "end", 6.0, "label", "Кандидат", "source_speaker_id", "1"),
+                        Map.of("start", 6.0, "end", 12.0, "label", "Интервьюер 1", "source_speaker_id", "2")),
+                        List.of(), 12.0, false);
                 assertTrue(await(() -> frames.stream().anyMatch(frame -> "frame".equals(frame.path("type").asText())
-                        && frame.path("audioEndSample").asLong() >= 11 * 16000L), 3000),
-                        "после подтверждения роли звук снова должен проходить через диаризацию");
-                assertTrue(String.valueOf(separate.status().get("candidate_warning")).contains("восстановлено"));
+                        && "SPEAKING".equals(frame.path("vadState").asText())), 3000),
+                        "подтверждённая роль после 12 секунд должна освободить сохранённое аудио");
+                assertTrue(await(() -> frames.stream().filter(frame -> "frame".equals(frame.path("type").asText()))
+                        .anyMatch(frame -> frame.path("text").asText().contains("ответ кандидата")), 3000));
+                assertFalse(frames.stream().filter(frame -> "frame".equals(frame.path("type").asText()))
+                        .anyMatch(frame -> frame.path("text").asText().contains("интервьюера")),
+                        "слова подтверждённого интервьюера не попадают в ответ кандидата");
                 long previous = -1;
-                for (JsonNode frame : frames) if ("frame".equals(frame.path("type").asText())) {
+                for (JsonNode frame : frames) if ("frame".equals(frame.path("type").asText())
+                        && frame.path("samples").asInt() > 0) {
                     long start = frame.path("audioStartSample").asLong();
-                    assertTrue(start > previous, "аудио не должно дублироваться или идти в обратном порядке");
+                    assertTrue(start >= previous, "аудио не должно дублироваться или идти в обратном порядке");
                     previous = start;
                 }
-                separate.submitChannels(240 * 800L, voiced(), new byte[FRAME_BYTES]);
+            }
+        }
+    }
+
+    @Test
+    void role_wait_expiry_marks_a_gap_without_using_unconfirmed_audio_as_vad_silence() throws Exception {
+        try (var separateStt = new MiniWsServer(); var separateAnalytics = new MiniWsServer()) {
+            var frames = new CopyOnWriteArrayList<JsonNode>();
+            separateAnalytics.onText = (connection, text) -> {
+                try { frames.add(Json.tree(text)); }
+                catch (Exception error) { throw new IllegalStateException(error); }
+            };
+            try (var separate = new Orchestrator(dir.resolve("role-expiry"), separateStt.httpUrl(),
+                    separateAnalytics.httpUrl(), "role-expiry", false,
+                    new IntegrationProperties(null, null), null, false, "", true)) {
+                var analyticsPeer = separateAnalytics.awaitConnection(0, 3000);
+                analyticsPeer.sendText(Json.write(Json.map("type", "question", "sessionId", "role-expiry",
+                        "sequence", 1, "graceMs", 0, "text", "Вопрос", "followUp", false)));
+                assertTrue(await(() -> separate.status().get("question") != null, 3000));
+                separate.questionAsked();
+                var sttPeer = separateStt.awaitConnection(0, 3000);
+                byte[] halfSecond = voiced(8000 * 2);
+                for (int i = 0; i < 242; i++) {
+                    separate.submitChannels(i * 8000L, halfSecond, new byte[halfSecond.length]);
+                    if (i % 20 == 19) {
+                        int expected = i + 1;
+                        assertTrue(await(() -> sttPeer.binaries.size() >= expected, 3000));
+                    }
+                }
+
+                assertFalse(frames.stream().anyMatch(frame -> "frame".equals(frame.path("type").asText())
+                        && "SPEAKING".equals(frame.path("vadState").asText())));
+                assertNull(separate.status().get("bridge_error"), "истечение буфера роли не завершает интервью ошибкой");
+                @SuppressWarnings("unchecked")
+                List<Map<String, Number>> omitted = (List<Map<String, Number>>) separate.status().get("omitted_audio_ranges");
+                assertFalse(omitted.isEmpty(), "интервалы старше лимита фиксируются как пропуск live-анализа");
+                assertTrue(omitted.get(0).get("start_sample").longValue() >= 0);
+                assertTrue(omitted.get(0).get("end_sample").longValue() > omitted.get(0).get("start_sample").longValue());
             }
         }
     }
@@ -208,7 +261,7 @@ class OrchestratorPipelineTest {
                         "sequence", 1, "graceMs", 0, "text", "Вопрос", "followUp", false)));
                 assertTrue(await(() -> separate.status().get("question") != null, 3000));
                 separate.questionAsked();
-                separate.enableDiarizationFallback();
+                separate.enableDiarizationFallback("queue_overflow", 0);
                 for (int i = 0; i < 20; i++)
                     separate.submitChannels(i * 800L, voiced(), new byte[FRAME_BYTES]);
                 separateStt.awaitConnection(0, 3000).sendText(Json.write(Json.map(
@@ -220,6 +273,41 @@ class OrchestratorPipelineTest {
                         && frame.path("text").asText().contains("ответ кандидата")), 3000),
                         "распознанный системный звук должен дойти до аналитики");
                 assertTrue(String.valueOf(separate.status().get("candidate_warning")).contains("другие голоса"));
+            }
+        }
+    }
+
+    @Test
+    void late_diarization_after_overflow_preserves_roles_before_the_fallback_boundary() throws Exception {
+        try (var separateStt = new MiniWsServer(); var separateAnalytics = new MiniWsServer()) {
+            try (var separate = new Orchestrator(dir.resolve("fallback-late-role"), separateStt.httpUrl(),
+                    separateAnalytics.httpUrl(), "fallback-late-role", false,
+                    new IntegrationProperties(null, null), null, false, "", true)) {
+                var analyticsPeer = separateAnalytics.awaitConnection(0, 3000);
+                analyticsPeer.sendText(Json.write(Json.map("type", "question", "sessionId", "fallback-late-role",
+                        "sequence", 1, "graceMs", 0, "text", "Вопрос", "followUp", false)));
+                assertTrue(await(() -> separate.status().get("question") != null, 3000));
+                separate.questionAsked();
+                var sttPeer = separateStt.awaitConnection(0, 3000);
+                for (int i = 0; i < 20; i++) separate.submitChannels(i * 800L, voiced(), new byte[FRAME_BYTES]);
+                sttPeer.sendText(Json.write(Json.map("type", "final", "text", "ответ кандидат резерв",
+                        "words", List.of(Json.map("word", "кандидат", "start", .2, "end", .3),
+                                Json.map("word", "резерв", "start", .7, "end", .8)))));
+                assertTrue(await(() -> ((List<?>) separate.status().get("timeline_words")).size() == 2, 3000));
+
+                separate.enableDiarizationFallback("queue_overflow", 8_000);
+                // Модель успевает опубликовать результат для уже принятого блока после перехода.
+                separate.onDiarization(List.of(
+                        Map.of("start", 0.0, "end", 1.0, "label", "Кандидат", "source_speaker_id", "candidate"),
+                        Map.of("start", 0.5, "end", 1.0, "label", "Интервьюер 1", "source_speaker_id", "interviewer")),
+                        List.of(), 1.0, false);
+
+                @SuppressWarnings("unchecked")
+                List<Map<String, Object>> words = (List<Map<String, Object>>) separate.status().get("timeline_words");
+                assertEquals("confirmed", words.get(0).get("role_status"));
+                assertEquals("Кандидат", words.get(0).get("role"));
+                assertEquals("fallback", words.get(1).get("role_status"));
+                assertEquals("Кандидат", words.get(1).get("role"));
             }
         }
     }

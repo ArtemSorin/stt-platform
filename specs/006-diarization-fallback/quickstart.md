@@ -9,7 +9,7 @@
 Запустить из корня проекта после реализации.
 
 ```text
-mvn --batch-mode --no-transfer-progress -pl stt-service -am "-Dtest=DiarizationAudioQueueTest,OrchestratorTest,OrchestratorPipelineTest,OrchestratorWhisperPipelineTest,ChannelAudioTest,DeferredFinalizationPipelineTest,RealAnalyticsFinalizationTest" "-Dsurefire.failIfNoSpecifiedTests=false" test
+mvn --batch-mode --no-transfer-progress -pl stt-service -am "-Dtest=DiarizationAudioQueueTest,DiarizationFallbackTest,OrchestratorTest,OrchestratorPipelineTest,OrchestratorWhisperPipelineTest,ChannelAudioTest,FinalAnswerAssemblerTest,FinalTranscriptBuilderTest,DeferredFinalizationPipelineTest,RealAnalyticsFinalizationTest" "-Dsurefire.failIfNoSpecifiedTests=false" test
 mvn --batch-mode --no-transfer-progress verify
 mvn --batch-mode --no-transfer-progress -pl stt-service,analytics-service -am package javadoc:javadoc
 node --test stt-service/src/test/js/*.test.cjs
@@ -26,3 +26,11 @@ npx --yes @redocly/cli@1.34.2 lint docs/api/stt.openapi.yaml
 1. Запустить обычную сессию с регистрацией голоса и передачей двух каналов через рабочие интерфейсы захвата. Прогнать минимум 10 минут репрезентативной записи в реальном темпе со штатными условиями и отдельным всплеском нагрузки. Сравнить базовую и итоговую ревизии на одном входе.
 2. Сверить интервалы, видимый статус, максимальную глубину, возраст ожидающего кадра, пропуски и время восстановления. После всплеска очередь должна освободиться, а пик укладываться в 80%. Отдельно прогнать управляемый отказ и переполнение на изолированном стенде.
 3. Завершить сессию, открыть архивную ссылку и сверить исходную запись, транскрипцию и отчёты. В отсутствие надёжной атрибуции проверить признаки неполноты и пустые оценки по контракту отчёта. Зафиксировать результаты и ограничения в [журнале](../../docs/project-journal.md).
+
+## Фактические результаты текущего прогона
+
+- Синтетическая очередь выдержала 39,2 с пика на 245/320 кадрах (76,6%) и полностью очистилась при двукратной скорости потребителя. Отдельная устойчивая половинная скорость заполнила очередь на 320 кадрах и дала ровно одно событие переполнения.
+- В десятиминутном CPU-прогоне v3-streaming с реальными Nemotron/CAM++ обработано 599,68 с из 600 с входа, RTF 0,529, максимум 4/320 кадров, p95/max ожидания очереди 54/579 мс, без переполнения. Аудио в тесте повторялось, микрофон был искусственным; полный архивный финал этого прогона не удался из-за timeout analytics WebSocket и не считается принятой десятиминутной финализацией.
+- Отдельный 60-секундный архивный прогон v3-offline завершился с пустой очередью и без потерь. Архив вернул проверенный стерео WAV (16 кГц, PCM16, 60 с), JSON, XLSX, транскрипцию и ZIP. Более короткий восьмисекундный smoke полного стека, включая FRIDA, также вернул архивные артефакты; эти прогоны проверяют доступность и формат, но не качество оценки или акустическую точность.
+- Сквозной тест актуального STT с временной очередью 4 кадра: штатные 30 с без переполнения, затем ускоренные 20 с — ровно одно переполнение, граница 695 040, 41 отброшенный кадр, 50 с принятого звука. Все HTTP-пакеты приняты, команда завершения прошла, оба канала сохранены; archive API выдал WAV, JSON, XLSX и транскрипции со статусом `ready`.
+- В полнослойной перегрузке при RTF 1,99 очередь достигла предела и зарегистрировала одно переполнение; контейнер Docker исчерпал доступную память во время отчётной финализации. Это ограничение окружения и нагрузки, не критерий для бесконечного увеличения очереди. Полные условия приведены в [исследовании](research.md).

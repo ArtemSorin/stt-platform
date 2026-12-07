@@ -514,9 +514,34 @@ components:
         session_id: {type: string}
         phase:
           type: string
-          enum: [idle, enrolling, preparing, retry, live, stopping, finished, error]
+          enum: [idle, enrolling, preparing, retry, live, degraded, stopping, finished, error]
         audio_seconds: {type: number}
         error: {type: string}
+        degraded: {type: boolean, description: Диаризация перешла в резерв по подтверждённой причине.}
+        warning: {type: [string, 'null'], description: Предупреждение о неполной атрибуции голоса.}
+        fallback_reason:
+          type: [string, 'null']
+          enum: [queue_overflow, model_failure, null]
+          description: Переполнение очереди или типизированный отказ модели; в штатном режиме null.
+        fallback_start_sample:
+          type: [integer, 'null']
+          minimum: 0
+          description: Граница резерва в общей шкале сэмплов интервью.
+        capture:
+          type: object
+          properties:
+            captured_audio_seconds: {type: number, minimum: 0, description: Длительность принятого звука в секундах.}
+            capacity_frames: {type: integer, minimum: 1}
+            max_depth_frames: {type: integer, minimum: 0}
+            dropped_frames: {type: integer, minimum: 0}
+            capacity_chunks: {type: integer, minimum: 1}
+            max_depth_chunks: {type: integer, minimum: 0}
+            oldest_age_ms: {type: integer, minimum: 0, description: Возраст старейшего ожидающего кадра.}
+            overflow_count: {type: integer, minimum: 0}
+            dropped_chunks: {type: integer, minimum: 0}
+            dropped_audio_seconds: {type: number, minimum: 0}
+            stop_reason: {type: string}
+          additionalProperties: true
         role: {type: string}
         integration:
           type: object

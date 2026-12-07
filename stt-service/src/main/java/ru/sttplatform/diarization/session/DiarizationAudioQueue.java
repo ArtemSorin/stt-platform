@@ -16,7 +16,7 @@ final class DiarizationAudioQueue {
     enum Admission { ACCEPTED, OVERFLOW, DISCARDED }
 
     record Snapshot(long acceptedSamples, long droppedSamples, long droppedChunks,
-                    long overflowCount, long maxDepth) {}
+                    long overflowCount, long maxDepth, long oldestAgeMs) {}
 
     private final ArrayBlockingQueue<AudioChunk> queue;
     private final int capacity;
@@ -66,7 +66,21 @@ final class DiarizationAudioQueue {
     }
 
     synchronized Snapshot snapshot() {
-        return new Snapshot(acceptedSamples, droppedSamples, droppedChunks, overflowCount, maxDepth);
+        return snapshot(System.nanoTime());
+    }
+
+    /** Снимает метрики относительно заданного времени, чтобы возраст проверялся детерминированно. */
+    synchronized Snapshot snapshot(long nowNanos) {
+        AudioChunk oldest = queue.peek();
+        long ageMs = oldest == null ? 0 : Math.max(0, TimeUnit.NANOSECONDS.toMillis(nowNanos - oldest.capturedAtNanos()));
+        return new Snapshot(acceptedSamples, droppedSamples, droppedChunks, overflowCount, maxDepth, ageMs);
+    }
+
+    /** Отключает очередь после отказа модели и учитывает уже накопившиеся кадры как пропущенные. */
+    synchronized void disableAndDiscardPending() {
+        disabled = true;
+        AudioChunk pending;
+        while ((pending = queue.poll()) != null) recordDrop(pending);
     }
 
     private void recordDrop(AudioChunk chunk) {

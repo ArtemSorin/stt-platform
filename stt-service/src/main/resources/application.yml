@@ -32,7 +32,7 @@ diarization:
   output-dir: ${DIARIZATION_OUTPUT:./runs/diarization}
   preset: v3-streaming
   num-threads: 4
-  queue-chunks: 128
+  queue-chunks: 320
   threshold: 0.60
   settle-seconds: 0.64
 

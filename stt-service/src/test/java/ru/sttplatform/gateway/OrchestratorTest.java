@@ -35,13 +35,13 @@ class OrchestratorTest {
     }
 
     @Test
-    void separate_candidate_audio_survives_an_overlapping_interviewer_span() {
+    void other_voice_is_excluded_from_candidate_audio_in_both_channel_modes() {
         byte[] system = {1, 1, 2, 2, 3, 3, 4, 4};
         var spans = List.of(new Orchestrator.VoiceSpan(10, 14, "Кандидат", "candidate", false),
                 new Orchestrator.VoiceSpan(11, 13, "Интервьюер 1", "other", false));
-        assertArrayEquals(system, Orchestrator.gateCandidateAudio(10, system, spans, 10, true));
-        assertArrayEquals(new byte[]{1, 1, 0, 0, 0, 0, 4, 4},
-                Orchestrator.gateCandidateAudio(10, system, spans, 10, false));
+        byte[] expected = {1, 1, 0, 0, 0, 0, 4, 4};
+        assertArrayEquals(expected, Orchestrator.gateCandidateAudio(10, system, spans, 10, true));
+        assertArrayEquals(expected, Orchestrator.gateCandidateAudio(10, system, spans, 10, false));
     }
 
     @Test

@@ -33,12 +33,13 @@ public final class LiveSession implements AutoCloseable {
      * @param overflowCount число переполнений очереди
      * @param droppedChunks число потерянных кадров
      * @param droppedSamples число потерянных сэмплов
+     * @param oldestAgeMs возраст старейшего кадра, который всё ещё ожидает обработки
      * @param stopReason причина остановки захвата
      * @param error описание ошибки захвата или {@code null}
      * @version 1.0.0
      */
     public record Capture(long capturedSamples, int capacity, long maxDepth, long overflowCount,
-                   long droppedChunks, long droppedSamples, String stopReason, String error) {}
+                   long droppedChunks, long droppedSamples, long oldestAgeMs, String stopReason, String error) {}
     /** Результат обработки блока для интерфейса и моста интеграции.
      *
      * @param role последняя подтверждённая роль
@@ -160,7 +161,8 @@ public final class LiveSession implements AutoCloseable {
             double end = Math.min(segment.endTime, fed);
             if (end <= start + .01 || end > cutoff + .001) continue;
             float[] voice = audio.sliceTail(start, end, 15);
-            Map<String, Object> row = roles.classify(voice, 0, voice.length / (double) Pcm.RATE, speaker);
+            Map<String, Object> row = modelCall("CAM++ classify", () ->
+                    roles.classify(voice, 0, voice.length / (double) Pcm.RATE, speaker));
             row.put("start", Json.round(start, 3));
             row.put("end", Json.round(end, 3));
             row.put("duration", Json.round(end - start, 3));
@@ -182,8 +184,8 @@ public final class LiveSession implements AutoCloseable {
             if (segment.endTime < processed - .16 || segment.endTime <= segment.startTime) continue;
             double end = Math.min(segment.endTime, fed);
             float[] voice = audio.sliceTail(segment.startTime, end, 2);
-            Map<String, Object> preview = roles.preview(voice, 0, voice.length / (double) Pcm.RATE,
-                    Integer.toString(segment.speaker));
+            Map<String, Object> preview = modelCall("CAM++ preview", () -> roles.preview(voice, 0,
+                    voice.length / (double) Pcm.RATE, Integer.toString(segment.speaker)));
             preview.put("start", Json.round(segment.startTime, 3));
             preview.put("observed_end", Json.round(end, 3));
             result.add(preview);
@@ -208,10 +210,10 @@ public final class LiveSession implements AutoCloseable {
         queueWait.add(waitSeconds);
         audio.append(chunk.samples());
         long pushStart = System.nanoTime();
-        diarizer.push(chunk.samples());
+        modelRun("Nemotron push", () -> diarizer.push(chunk.samples()));
         double pushMs = (System.nanoTime() - pushStart) / 1e6;
-        double processed = diarizer.processedSeconds();
-        List<NemotronStream.Segment> raw = diarizer.segments();
+        double processed = modelCall("Nemotron processedSeconds", diarizer::processedSeconds);
+        List<NemotronStream.Segment> raw = modelCall("Nemotron segments", diarizer::segments);
         List<Map<String, Object>> newRows = completed(raw, processed - settleSeconds, audioEnd);
         List<Map<String, Object>> active = activePreviews(raw, processed, audioEnd);
         double totalMs = (System.nanoTime() - pushStart) / 1e6;
@@ -250,9 +252,10 @@ public final class LiveSession implements AutoCloseable {
                     "error", metrics.error()));
         }
         long flushStart = System.nanoTime();
-        diarizer.finish();
+        modelRun("Nemotron finish", diarizer::finish);
         double duration = audio.totalSamples() / (double) Pcm.RATE;
-        List<Map<String, Object>> finalRows = completed(diarizer.segments(), duration + 1, duration);
+        List<Map<String, Object>> finalRows = completed(
+                modelCall("Nemotron final segments", diarizer::segments), duration + 1, duration);
         double flushMs = (System.nanoTime() - flushStart) / 1e6;
         emit(Json.map("type", "stream_finished", "flush_ms", Json.round(flushMs, 2), "segments", finalRows));
         writeSegments();
@@ -263,6 +266,59 @@ public final class LiveSession implements AutoCloseable {
         emit(summaryEvent);
         finished = true;
         return result;
+    }
+
+    /** Сохраняет подтверждённые сегменты, если модель отказала и вызывать её снова нельзя.
+     * @param metrics итоговые метрики захвата
+     * @param message причина отказа модели
+     * @return сохранённая частичная сводка
+     * @throws Exception если не удалось записать частичные результаты
+     */
+    public Map<String, Object> finishAfterModelFailure(Capture metrics, String message) throws Exception {
+        return finishPartially(metrics, "model_failed", "model_failure", message);
+    }
+
+    /** Сохраняет подтверждённые сегменты без дальнейшего вызова компонентов диаризации.
+     * @param metrics итоговые метрики захвата
+     * @param reason причина частичной остановки
+     * @param message описание причины
+     * @return сохранённая частичная сводка
+     * @throws Exception если не удалось записать частичные результаты
+     */
+    public Map<String, Object> finishPartially(Capture metrics, String reason, String message) throws Exception {
+        return finishPartially(metrics, "processing_stopped", reason, message);
+    }
+
+    private Map<String, Object> finishPartially(Capture metrics, String eventType, String resultKey,
+                                                String message) throws Exception {
+        if (finished) return summary(0, false);
+        capture = metrics;
+        emit(Json.map("type", eventType, resultKey, message));
+        writeSegments();
+        Map<String, Object> result = summary(0, false);
+        result.put(resultKey, message);
+        Out.writePretty(summaryPath, result);
+        Map<String, Object> summaryEvent = Json.map("type", "summary");
+        summaryEvent.putAll(result);
+        emit(summaryEvent);
+        finished = true;
+        return result;
+    }
+
+    private static void modelRun(String operation, Runnable action) {
+        try {
+            action.run();
+        } catch (RuntimeException | LinkageError failure) {
+            throw new DiarizationModelException(operation, failure);
+        }
+    }
+
+    private static <T> T modelCall(String operation, java.util.function.Supplier<T> action) {
+        try {
+            return action.get();
+        } catch (RuntimeException | LinkageError failure) {
+            throw new DiarizationModelException(operation, failure);
+        }
     }
 
     private Map<String, Object> summary(double flushMs, boolean done) {
@@ -298,8 +354,11 @@ public final class LiveSession implements AutoCloseable {
                 "max_backlog_seconds", backlog.isEmpty() ? null : Json.round(backlog.stream()
                         .mapToDouble(Double::doubleValue).max().orElse(0), 3),
                 "capture", Json.map("captured_audio_seconds", Json.round(capture.capturedSamples() / (double) Pcm.RATE, 3),
+                        "queue_capacity_frames", capture.capacity(), "max_queue_depth_frames", capture.maxDepth(),
+                        "dropped_frames", capture.droppedChunks(),
                         "queue_capacity_chunks", capture.capacity(), "max_queue_depth_chunks", capture.maxDepth(),
-                        "queue_wait_seconds", queueWaitSeconds, "overflow_count", capture.overflowCount(),
+                "queue_wait_seconds", queueWaitSeconds, "oldest_age_ms", capture.oldestAgeMs(),
+                "overflow_count", capture.overflowCount(),
                         "dropped_chunks", capture.droppedChunks(),
                         "dropped_audio_seconds", Json.round(capture.droppedSamples() / (double) Pcm.RATE, 3),
                         "stop_reason", capture.stopReason(), "error", capture.error()),

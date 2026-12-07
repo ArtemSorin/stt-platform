@@ -25,7 +25,7 @@ import java.util.function.Consumer;
 
 /**
  * Одно интервью в сервисе диаризации: эталон голоса кандидата → непрерывная сессия Nemotron + роли CAM++.
- * Фазы: {@code enrolling → preparing → (retry | live) → stopping → finished | error}.
+ * Фазы: {@code enrolling → preparing → (retry | live → degraded) → stopping → finished | error}.
  * Результаты по мере обработки уходят подписчику событиями {@code diarization} и {@code finished}.
  *
  * @version 1.0.0
@@ -34,6 +34,8 @@ public final class DiarizationSession {
     private static final Logger log = LoggerFactory.getLogger(DiarizationSession.class);
     /** Максимум сэмплов в одном запросе аудио (0,64 с). */
     private static final int CHUNK_SAMPLES = 10240;
+    /** Ёмкость очереди измеряется кадрами браузера по 160 мс. */
+    private static final int QUEUE_FRAME_SAMPLES = Pcm.RATE * 160 / 1000;
     /** Сколько 160-мс кадров склеивается в блок Nemotron. */
     private static final int FRAMES_PER_NEMOTRON_BLOCK = 4;
 
@@ -46,10 +48,13 @@ public final class DiarizationSession {
     private final DiarizationAudioQueue queue;
     private final Path outputDir;
     private volatile Consumer<Map<String, Object>> listener;
-    private volatile String phase = "enrolling", role = "Ожидаем речь", error;
+    private volatile String phase = "enrolling", role = "Ожидаем речь", error, warning;
+    private volatile String fallbackReason;
+    private volatile long fallbackStartSample = -1;
+    private volatile long modelFailureBoundary = -1;
     private volatile double audioSeconds;
     private volatile long lastContact = System.nanoTime();
-    private long enrollmentSequence, liveSequence;
+    private long enrollmentSequence, liveSequence, liveCapturedSamples;
     private String stopReason = "running";
     private LiveSession session;
     private Thread worker;
@@ -78,6 +83,27 @@ public final class DiarizationSession {
             throw failure;
         }
         log.info("Новая сессия диаризации {}; модели загружены один раз.", id);
+    }
+
+    /** Создаёт live-сессию с подменяемым обработчиком для проверки отказа модели.
+     * @param props настройки очереди
+     * @param extractor извлекатель эмбеддингов
+     * @param diarizer поток Nemotron
+     * @param session готовая live-сессия
+     * @param outputDir каталог артефактов
+     */
+    DiarizationSession(DiarizationProperties props, SpeakerEmbeddingExtractor extractor,
+                       NemotronStream diarizer, LiveSession session, Path outputDir) {
+        this.props = props;
+        this.extractor = extractor;
+        this.diarizer = diarizer;
+        this.session = session;
+        this.outputDir = outputDir;
+        this.queue = new DiarizationAudioQueue(props.queueChunks());
+        phase = "live";
+        worker = new Thread(this::consume, "nemotron-test-" + id.substring(0, 8));
+        worker.setDaemon(true);
+        worker.start();
     }
 
     /**
@@ -138,9 +164,16 @@ public final class DiarizationSession {
         return Json.map("session_id", id, "phase", phase, "role", role,
                 "audio_seconds", Json.round(audioSeconds, 3),
                 "enrollment_seconds", Json.round(reference.size() / (2.0 * Pcm.RATE), 3),
-                "queue_depth_chunks", queue.size(), "error", error, "degraded", degraded,
+                "queue_depth_frames", queue.size(), "queue_depth_chunks", queue.size(),
+                "error", error, "degraded", degraded,
+                "warning", warning, "fallback_reason", fallbackReason,
+                "fallback_start_sample", fallbackStartSample < 0 ? null : fallbackStartSample,
                 "output_dir", done ? outputDir.toString() : null,
-                "capture", Json.map("capacity_chunks", queue.capacity(), "max_depth_chunks", capture.maxDepth(),
+                "capture", Json.map("captured_audio_seconds", Json.round(liveCapturedSamples / (double) Pcm.RATE, 3),
+                        "capacity_frames", queue.capacity(), "max_depth_frames", capture.maxDepth(),
+                        "dropped_frames", capture.droppedChunks(),
+                        "capacity_chunks", queue.capacity(), "max_depth_chunks", capture.maxDepth(),
+                        "oldest_age_ms", capture.oldestAgeMs(),
                         "overflow_count", capture.overflowCount(), "dropped_chunks", capture.droppedChunks(),
                         "dropped_audio_seconds", Json.round(capture.droppedSamples() / (double) Pcm.RATE, 3),
                         "stop_reason", stopReason));
@@ -220,6 +253,8 @@ public final class DiarizationSession {
 
     /**
      * Принимает кадр интервью: системный канал или прежний смешанный сигнал.
+     * Запросы длиннее 160 мс разбиваются на элементы фиксированной длительности, чтобы ёмкость
+     * очереди не зависела от размера клиентского пакета.
      *
      * @param bytes PCM16 16 кГц моно
      */
@@ -227,22 +262,29 @@ public final class DiarizationSession {
         validate(bytes);
         if (!phase.equals("live") && !phase.equals("degraded"))
             throw new SessionException(409, "Анализ аудио сейчас недоступен.");
-        float[] chunk = Pcm.toFloats(bytes);
-        AudioChunk item = new AudioChunk(liveSequence, queue.acceptedSamples(), chunk, System.nanoTime());
-        liveSequence++;
-        lastContact = System.nanoTime();
-        DiarizationAudioQueue.Admission admission = queue.offer(item);
-        if (admission != DiarizationAudioQueue.Admission.ACCEPTED) {
+        float[] samples = Pcm.toFloats(bytes);
+        long firstSample = liveCapturedSamples;
+        long capturedAtNanos = System.nanoTime();
+        liveCapturedSamples += samples.length;
+        lastContact = capturedAtNanos;
+        for (int offset = 0; offset < samples.length; offset += QUEUE_FRAME_SAMPLES) {
+            int end = Math.min(samples.length, offset + QUEUE_FRAME_SAMPLES);
+            float[] frame = java.util.Arrays.copyOfRange(samples, offset, end);
+            AudioChunk item = new AudioChunk(liveSequence++, firstSample + offset, frame, capturedAtNanos);
+            DiarizationAudioQueue.Admission admission = queue.offer(item);
             if (admission == DiarizationAudioQueue.Admission.OVERFLOW) {
-                error = "Очередь live-диаризации переполнена. Запись продолжается; для ответа используется системный звук, который может содержать другие голоса.";
+                fallbackReason = "queue_overflow";
+                fallbackStartSample = item.firstSample();
+                warning = "Очередь диаризации переполнена. Системный звук после указанной границы используется в резерве и может содержать другие голоса.";
                 degraded = true;
                 phase = "degraded";
                 stopReason = "queue_overflow";
                 stopRequested = true;
                 notifyAll();
+                emit(Json.map("type", "degraded", "reason", fallbackReason,
+                        "start_sample", fallbackStartSample, "warning", warning));
             }
-            // Пропущенные кадры не подходят для Nemotron, но продолжают поступать в запись и STT.
-            return;
+            // Остаток крупного запроса учитываем как пропущенные 160-мс кадры после переполнения.
         }
     }
 
@@ -265,7 +307,7 @@ public final class DiarizationSession {
             stopRequested = true;
             stopReason = reason;
         }
-        if (workerFinished && degraded) phase = "error";
+        if (workerFinished && degraded) phase = "finished";
         notifyAll();
     }
 
@@ -303,8 +345,8 @@ public final class DiarizationSession {
 
     private synchronized LiveSession.Capture metrics() {
         DiarizationAudioQueue.Snapshot capture = queue.snapshot();
-        return new LiveSession.Capture(capture.acceptedSamples() + capture.droppedSamples(), queue.capacity(),
-                capture.maxDepth(), capture.overflowCount(), capture.droppedChunks(), capture.droppedSamples(),
+        return new LiveSession.Capture(liveCapturedSamples, queue.capacity(), capture.maxDepth(),
+                capture.overflowCount(), capture.droppedChunks(), capture.droppedSamples(), capture.oldestAgeMs(),
                 stopReason, error);
     }
 
@@ -351,16 +393,29 @@ public final class DiarizationSession {
                 else phase = error == null ? "finished" : "error";
             }
             log.info("Файлы результата: {}", outputDir);
+        } catch (DiarizationModelException failure) {
+            failModel(failure);
         } catch (Throwable failure) {
-            error = failure.toString();
+            boolean preserveFallback;
             synchronized (this) {
+                preserveFallback = fallbackReason != null && !phase.equals("stopping");
+                error = preserveFallback ? null : failure.toString();
+                if (preserveFallback) warning = "Диаризация остановила обработку с частичными ролями; резерв остаётся активен.";
                 workerFinished = true;
-                phase = "error";
+                phase = preserveFallback ? "degraded" : "error";
+                stopRequested = true;
+                queue.disableAndDiscardPending();
             }
             log.error("Ошибка обработки интервью", failure);
             try {
-                session.finish(metrics(), false);
+                if (preserveFallback)
+                    session.finishPartially(metrics(), "processing_failure", failure.toString());
+                else session.finish(metrics(), false);
             } catch (Exception finalError) {
+                synchronized (this) {
+                    phase = "error";
+                    error = "Не удалось сохранить частичные результаты диаризации: " + finalError;
+                }
                 log.warn("Не удалось сохранить итог: {}", finalError.toString());
             }
         } finally {
@@ -369,8 +424,56 @@ public final class DiarizationSession {
         }
     }
 
+    private void failModel(DiarizationModelException failure) {
+        boolean eligible, newFallback, interviewWasStopping;
+        synchronized (this) {
+            interviewWasStopping = phase.equals("stopping");
+            eligible = fallbackReason != null || (!stopRequested && (phase.equals("live") || phase.equals("degraded")));
+            newFallback = fallbackReason == null && eligible;
+            if (fallbackReason == null && eligible) {
+                fallbackReason = "model_failure";
+                fallbackStartSample = Math.max(0, modelFailureBoundary);
+                stopReason = fallbackReason;
+                warning = "Модель диаризации отказала. Системный звук после указанной границы используется в резерве.";
+                degraded = true;
+            }
+            error = eligible ? null : failure.toString();
+            if (eligible) phase = interviewWasStopping ? "finished" : "degraded";
+            queue.disableAndDiscardPending();
+            stopRequested = true;
+            workerFinished = true;
+            notifyAll();
+        }
+        if (newFallback) emit(Json.map("type", "degraded", "reason", fallbackReason,
+                "start_sample", fallbackStartSample, "warning", warning));
+        try {
+            session.finishAfterModelFailure(metrics(), failure.toString());
+        } catch (Exception outputFailure) {
+            synchronized (this) {
+                String message = "Не удалось сохранить частичные результаты диаризации: " + outputFailure;
+                if (eligible && !interviewWasStopping) {
+                    phase = "degraded";
+                    warning = message;
+                    error = null;
+                } else {
+                    phase = "error";
+                    error = message;
+                }
+            }
+            log.error("Не удалось записать частичную сводку после отказа модели", outputFailure);
+        }
+        if (!eligible) synchronized (this) { phase = "error"; }
+        log.error("Отказ модели диаризации", failure);
+    }
+
     private void processBlock(AudioChunk merged) throws Exception {
-        LiveSession.Update update = session.process(merged, queue.size(), metrics());
+        LiveSession.Update update;
+        try {
+            update = session.process(merged, queue.size(), metrics());
+        } catch (DiarizationModelException failure) {
+            modelFailureBoundary = merged.firstSample();
+            throw failure;
+        }
         role = update.role();
         audioSeconds = update.audioSeconds();
         emit(Json.map("type", "diarization", "role", role, "audio_seconds", update.audioSeconds(),

@@ -14,9 +14,13 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.*;
 
 class ChannelAudioTest {
@@ -76,10 +80,14 @@ class ChannelAudioTest {
             ReflectionTestUtils.setField(orchestrator, "separateChannels", true);
             ReflectionTestUtils.setField(orchestrator, "sttQueue", queue);
             ReflectionTestUtils.setField(orchestrator, "audio", new ArrayDeque<>());
+            ReflectionTestUtils.setField(orchestrator, "spans", new java.util.ArrayList<>());
             ReflectionTestUtils.setField(orchestrator, "audioSpool", spool);
+            orchestrator.enableDiarizationFallback("queue_overflow", 0);
             orchestrator.submitChannels(0, system, microphone);
             assertArrayEquals(system, queue.remove());
             assertTrue(queue.isEmpty());
+            assertEquals("queue_overflow", ReflectionTestUtils.getField(orchestrator, "diarizationFallbackReason"));
+            assertEquals(0L, ReflectionTestUtils.getField(orchestrator, "fallbackStartSample"));
             spool.seal(2);
             assertArrayEquals(system, spool.read(0, 0, 2));
             assertArrayEquals(microphone, spool.read(1, 0, 2));
@@ -128,16 +136,117 @@ class ChannelAudioTest {
         when(diarization.phase()).thenReturn("degraded");
         ReflectionTestUtils.setField(active, "audioMode", "channels");
         ReflectionTestUtils.setField(manager, "current", active);
+        when(diarization.status("session")).thenReturn(ru.sttplatform.common.json.Json.map(
+                "phase", "degraded", "fallback_reason", "queue_overflow", "fallback_start_sample", 2L));
 
         byte[] pair = {1, 2, 11, 12, 3, 4, 13, 14};
         manager.liveAudioChannels("session", 0, pair);
         manager.questionAsked("session");
 
         verify(diarization).liveAudio(new byte[]{1, 2, 3, 4});
-        verify(orchestrator).enableDiarizationFallback();
-        verify(orchestrator).submitChannels(0, new byte[]{1, 2, 3, 4}, new byte[]{11, 12, 13, 14});
+        var ordered = inOrder(orchestrator);
+        ordered.verify(orchestrator).submitChannels(0, new byte[]{1, 2, 3, 4}, new byte[]{11, 12, 13, 14});
+        ordered.verify(orchestrator).enableDiarizationFallback("queue_overflow", 2L);
         verify(orchestrator).questionAsked();
         verify(orchestrator, never()).audioCaptureLost(anyString());
+    }
+
+    @Test
+    void degraded_phase_without_an_authorized_reason_does_not_enable_fallback() throws Exception {
+        var manager = new SessionManager(mock(SessionRegistry.class), new GatewayProperties(null, null, null),
+                mock(WhisperClient.class), mock(IntegrationProperties.class));
+        Class<?> activeClass = Class.forName("ru.sttplatform.gateway.session.SessionManager$Active");
+        var constructor = activeClass.getDeclaredConstructor(String.class);
+        constructor.setAccessible(true);
+        Object active = constructor.newInstance("session");
+        var diarization = mock(DiarizationSession.class);
+        var orchestrator = mock(Orchestrator.class);
+        ReflectionTestUtils.setField(active, "diarization", diarization);
+        ReflectionTestUtils.setField(active, "orchestrator", orchestrator);
+        ReflectionTestUtils.setField(active, "phase", "degraded");
+        ReflectionTestUtils.setField(active, "audioMode", "channels");
+        ReflectionTestUtils.setField(manager, "current", active);
+        when(diarization.phase()).thenReturn("degraded");
+        when(diarization.status("session")).thenReturn(ru.sttplatform.common.json.Json.map(
+                "phase", "degraded", "fallback_reason", "startup_timeout", "fallback_start_sample", 0L));
+
+        manager.liveAudioChannels("session", 0, new byte[]{1, 2, 11, 12});
+
+        verify(orchestrator, never()).enableDiarizationFallback(anyString(), anyLong());
+        verify(orchestrator).submitChannels(0, new byte[]{1, 2}, new byte[]{11, 12});
+    }
+
+    @Test
+    void status_poll_racing_with_audio_waits_until_the_fallback_boundary_is_accepted() throws Exception {
+        var registry = mock(SessionRegistry.class);
+        var manager = new SessionManager(registry, new GatewayProperties(null, null, null),
+                mock(WhisperClient.class), mock(IntegrationProperties.class));
+        Class<?> activeClass = Class.forName("ru.sttplatform.gateway.session.SessionManager$Active");
+        var constructor = activeClass.getDeclaredConstructor(String.class);
+        constructor.setAccessible(true);
+        Object active = constructor.newInstance("session");
+        var diarization = mock(DiarizationSession.class);
+        var orchestrator = mock(Orchestrator.class);
+        var enteredDiarization = new CountDownLatch(1);
+        var releaseDiarization = new CountDownLatch(1);
+        doAnswer(call -> {
+            enteredDiarization.countDown();
+            assertTrue(releaseDiarization.await(3, TimeUnit.SECONDS));
+            return null;
+        }).when(diarization).liveAudio(any());
+        ReflectionTestUtils.setField(active, "diarization", diarization);
+        ReflectionTestUtils.setField(active, "orchestrator", orchestrator);
+        ReflectionTestUtils.setField(active, "phase", "live");
+        ReflectionTestUtils.setField(active, "audioMode", "channels");
+        ReflectionTestUtils.setField(manager, "current", active);
+        var fallbackStatus = ru.sttplatform.common.json.Json.map("phase", "degraded", "session_id", "session",
+                "fallback_reason", "queue_overflow", "fallback_start_sample", 2L);
+        when(registry.status("session")).thenReturn(fallbackStatus);
+        when(diarization.status("session")).thenReturn(fallbackStatus);
+        when(orchestrator.status()).thenReturn(java.util.Map.of());
+
+        var submission = CompletableFuture.runAsync(() -> manager.liveAudioChannels("session", 0,
+                new byte[]{1, 2, 11, 12, 3, 4, 13, 14}));
+        assertTrue(enteredDiarization.await(3, TimeUnit.SECONDS));
+        manager.status("session");
+        verify(orchestrator, never()).enableDiarizationFallback(anyString(), anyLong());
+
+        releaseDiarization.countDown();
+        submission.get(3, TimeUnit.SECONDS);
+
+        var ordered = inOrder(orchestrator);
+        ordered.verify(orchestrator).submitChannels(0, new byte[]{1, 2, 3, 4}, new byte[]{11, 12, 13, 14});
+        ordered.verify(orchestrator).enableDiarizationFallback("queue_overflow", 2L);
+        verify(orchestrator, times(1)).enableDiarizationFallback(anyString(), anyLong());
+    }
+
+    @Test
+    void capture_loss_stops_the_interview_without_authorizing_diarization_fallback() throws Exception {
+        var registry = mock(SessionRegistry.class);
+        var manager = new SessionManager(registry, new GatewayProperties(null, null, null),
+                mock(WhisperClient.class), mock(IntegrationProperties.class));
+        Class<?> activeClass = Class.forName("ru.sttplatform.gateway.session.SessionManager$Active");
+        var constructor = activeClass.getDeclaredConstructor(String.class);
+        constructor.setAccessible(true);
+        Object active = constructor.newInstance("session");
+        var diarization = mock(DiarizationSession.class);
+        var orchestrator = mock(Orchestrator.class);
+        ReflectionTestUtils.setField(active, "diarization", diarization);
+        ReflectionTestUtils.setField(active, "orchestrator", orchestrator);
+        ReflectionTestUtils.setField(active, "phase", "live");
+        ReflectionTestUtils.setField(active, "audioMode", "channels");
+        ReflectionTestUtils.setField(manager, "current", active);
+        var liveStatus = ru.sttplatform.common.json.Json.map("phase", "live", "session_id", "session");
+        when(registry.status("session")).thenReturn(liveStatus);
+        when(diarization.status("session")).thenReturn(liveStatus);
+        when(diarization.phase()).thenReturn("live");
+        when(orchestrator.status()).thenReturn(java.util.Map.of());
+
+        manager.finish("session", "capture_error");
+
+        verify(orchestrator).audioCaptureLost(anyString());
+        verify(diarization).requestStop("capture_error");
+        verify(orchestrator, never()).enableDiarizationFallback(anyString(), anyLong());
     }
 
     @Test

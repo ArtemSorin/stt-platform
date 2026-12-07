@@ -157,6 +157,67 @@ class OrchestratorWhisperPipelineTest {
     }
 
     @Test
+    void live_whisper_receives_only_confirmed_candidate_audio_and_zero_fills_other_roles() throws Exception {
+        var sentAudio = new CopyOnWriteArrayList<byte[]>();
+        when(whisper.post(anyString(), any())).thenAnswer(invocation -> {
+            sentAudio.add(((byte[]) invocation.getArgument(1)).clone());
+            return new WhisperClient.Reply(200, whisperWords(1));
+        });
+        try (var channelStt = new MiniWsServer(); var channelAnalytics = new MiniWsServer()) {
+            channelStt.onText = (connection, text) -> { if ("eof".equals(text)) connection.close(); };
+            var receivedFrames = new CopyOnWriteArrayList<JsonNode>();
+            channelAnalytics.onText = (connection, text) -> {
+                try { receivedFrames.add(Json.tree(text)); }
+                catch (Exception error) { throw new IllegalStateException(error); }
+            };
+            try (var channels = new Orchestrator(dir.resolve("role-gated"), channelStt.httpUrl(),
+                    channelAnalytics.httpUrl(), "role-gated", true, new IntegrationProperties(null, null),
+                    whisper, false, "Иван", true, dir.resolve("spool"), false)) {
+                var analyticsPeer = channelAnalytics.awaitConnection(0, 3000);
+                analyticsPeer.sendText(Json.write(Json.map("type", "question", "sessionId", "role-gated",
+                        "sequence", 1, "graceMs", 0, "text", "Вопрос", "followUp", false)));
+                assertTrue(await(() -> channels.status().get("question") != null, 3000));
+                channels.questionAsked();
+                byte[] candidateBlock = voiced(32_000);
+                byte[] interviewerBlock = voiced(32_000);
+                byte[] microphone = new byte[32_000];
+                channels.submitChannels(0, candidateBlock, microphone);
+                channels.submitChannels(16_000, interviewerBlock, microphone);
+                channels.submitChannels(32_000, candidateBlock, microphone);
+                channelStt.awaitConnection(0, 3000).sendText(Json.write(Json.map("type", "final",
+                        "text", "кандидат интервьюер кандидат",
+                        "words", List.of(Json.map("word", "кандидат", "start", .1, "end", .3),
+                                Json.map("word", "интервьюер", "start", 1.1, "end", 1.3),
+                                Json.map("word", "кандидат", "start", 2.3, "end", 2.5)))));
+                channels.onDiarization(List.of(
+                        Map.of("start", 0.0, "end", .8, "label", "Кандидат", "source_speaker_id", "1"),
+                        Map.of("start", .8, "end", 2.2, "label", "Интервьюер 1", "source_speaker_id", "2"),
+                        Map.of("start", 2.2, "end", 3.0, "label", "Кандидат", "source_speaker_id", "1")),
+                        List.of(), 3.0, true);
+                analyticsPeer.sendText(Json.write(Json.map("type", "decision", "sessionId", "role-gated",
+                        "sequence", 2, "attemptId", 1, "answerId", 1, "action", "NEXT_QUESTION",
+                        "audioSample", 48_000, "recognized", "кандидат кандидат")));
+
+                assertTrue(await(() -> sentAudio.size() == 2, 5000), "Whisper должен получить два подтверждённых фрагмента");
+                byte[] firstPart = sentAudio.get(0), lastPart = sentAudio.get(1);
+                assertEquals(16_000 * 2, firstPart.length);
+                assertEquals(16_000 * 2, lastPart.length);
+                assertTrue(hasNonZero(firstPart, 0, 12_800 * 2));
+                assertArrayEquals(new byte[3_200 * 2], java.util.Arrays.copyOfRange(firstPart,
+                        12_800 * 2, firstPart.length));
+                assertArrayEquals(new byte[3_200 * 2], java.util.Arrays.copyOfRange(lastPart, 0, 3_200 * 2));
+                assertTrue(hasNonZero(lastPart, 3_200 * 2, lastPart.length),
+                        "следующая часть Whisper сохраняет исходное временное смещение после пропуска интервьюера");
+            }
+        }
+    }
+
+    private static boolean hasNonZero(byte[] audio, int from, int to) {
+        for (int i = from; i < to; i++) if (audio[i] != 0) return true;
+        return false;
+    }
+
+    @Test
     void retracted_decision_cancels_the_whisper_result() throws Exception {
         when(whisper.post(anyString(), any())).thenAnswer(inv -> {
             Thread.sleep(500);

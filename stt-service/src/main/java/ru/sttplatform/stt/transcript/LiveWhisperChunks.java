@@ -43,6 +43,19 @@ public final class LiveWhisperChunks {
         }
     }
 
+    /** Пропускает участок без подтверждённой речи, сохраняя исходные смещения следующих частей.
+     * @param firstSample начало пропуска
+     * @param endSample конец пропуска
+     * @throws IllegalStateException если пропуск нарушает непрерывную шкалу сэмплов
+     */
+    public synchronized void skip(long firstSample, long endSample) {
+        if (firstSample != nextSample || endSample < firstSample)
+            throw new IllegalStateException("Неверная граница пропуска аудио Whisper");
+        if (pending.size() > 0) dispatch();
+        nextSample = endSample;
+        chunkStart = endSample;
+    }
+
     /** Фиксирует оставшуюся часть и возвращает все запросы текущего варианта ответа.
      * @return независимый список будущих результатов */
     public synchronized List<CompletableFuture<Chunk>> snapshot() {
