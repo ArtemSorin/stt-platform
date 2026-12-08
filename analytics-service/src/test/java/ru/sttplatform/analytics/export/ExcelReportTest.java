@@ -107,6 +107,30 @@ class ExcelReportTest {
         assertTrue(value(sheet, "I3", strings).contains("Тема: " + second.topic()));
         assertEquals("", value(sheet, "B3", strings));
     }
+    @Test
+    void restored_answer_coordinates_select_their_own_question_results() throws Exception {
+        var knowledge = ItOneTestBank.knowledge();
+        var session = new ru.sttplatform.analytics.engine.InterviewSession(knowledge,
+                List.of(ru.sttplatform.analytics.engine.Level.INTERN),
+                new ru.sttplatform.analytics.engine.DecisionPolicy(0, 0.08));
+        var first = session.start();
+        var answer1 = knowledge.byId(first.questionId()).question().reference();
+        var next = session.submit(answer1, answer1, new ru.sttplatform.analytics.engine.AnswerTiming(1200, 12000), null);
+        var ref1 = session.saveAttemptRef(session.lastAttempt());
+        var answer2 = knowledge.byId(next.next().questionId()).question().reference();
+        session.submit(answer2, answer2, new ru.sttplatform.analytics.engine.AnswerTiming(1200, 12000), null);
+        var ref2 = session.saveAttemptRef(session.lastAttempt());
+        var restored = new ru.sttplatform.analytics.engine.InterviewSession(knowledge,
+                List.of(ru.sttplatform.analytics.engine.Level.INTERN),
+                new ru.sttplatform.analytics.engine.DecisionPolicy(0, 0.08));
+        restored.restoreState(session.saveState());
+        var details = restored.details("", java.time.Instant.EPOCH, Map.of());
+        var mapped = restored.detailsByAnswer(details, Map.of(11, ref1, 12, ref2));
+        assertSame(details.questions().get(0), mapped.get(11));
+        assertSame(details.questions().get(1), mapped.get(12));
+        assertThrows(IllegalArgumentException.class, () -> restored.detailsByAnswer(details,
+                Map.of(13, new ru.sttplatform.analytics.engine.InterviewSession.SavedAttemptRef(0, 99))));
+    }
     private static final String MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     private static final String CELL_INDEX_KEY = ExcelReportTest.class.getName() + ".cellIndex";
 
