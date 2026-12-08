@@ -108,12 +108,31 @@ test('готовый отчёт из архива отображается и н
   assert.equal(h.element('report-body').hidden, false);
 });
 
-test('говорящий показывается в области, где располагалась предварительная подсказка', () => {
+test('говорящий и предварительная подсказка показываются в отдельных областях', () => {
   const h = harness();
   h.sandbox.renderForTest({phase:'live', integration:{current_role:'Кандидат'}});
   assert.equal(h.element('role').textContent, 'Кандидат');
   assert.equal((html.match(/id="role"/g) || []).length, 1, 'индикатор роли отображается только один раз');
-  assert.doesNotMatch(html, /Предварительная подсказка|id="preview"|id="decision"/);
+  assert.match(html, /Предварительная подсказка/);
+  assert.match(html, /id="preview"/);
+  assert.match(html, /id="decision"/);
+});
+
+test('подсказка и решение показываются и подтверждаются один раз', () => {
+  const h = harness();
+  h.sandbox.setSessionForTest('session');
+  const status = {session_id:'session', phase:'live', integration:{
+    preview:{event_id:'p1', action:'ASK_FOLLOW_UP', coveragePercent:40, answerWords:3},
+    decision:{event_id:'d1', action:'ASK_FOLLOW_UP', coveragePercent:40, answerWords:3}
+  }};
+  h.sandbox.renderForTest(status);
+  h.sandbox.renderForTest(status);
+  assert.match(h.element('preview').textContent, /Нужно уточнение/);
+  assert.match(h.element('decision').textContent, /Нужно уточнение/);
+  assert.equal(h.calls.requests.filter(call => call.url === '/api/ui/seen').length, 2);
+  h.sandbox.renderForTest({session_id:'session', phase:'live', integration:{}});
+  assert.match(h.element('preview').textContent, /отменена/);
+  assert.match(h.element('decision').textContent, /отменено/);
 });
 
 test('захват запрашивает AEC и подключает оба источника к контексту 16 кГц', async () => {

@@ -34,6 +34,8 @@
     <p class="intro">Chrome или Edge: выберите весь экран и включите системный звук. Эталон кандидата записывается из звука компьютера, а во время интервью учитываются оба источника.</p>
     <section class="card" aria-label="Состояние интервью">
       <div class="topline"><span id="light" class="light"></span><span id="phase">Ожидание</span><span id="timer">00:00</span></div>
+      <div class="role-label">Кто говорит сейчас</div>
+      <div id="role" class="role">—</div>
       <p id="hint" class="hint">Нажмите кнопку, разрешите микрофон и демонстрацию экрана со звуком. Попросите кандидата говорить около 10 секунд: его голос должен звучать из компьютера.</p>
       <div class="buttons">
         <button id="enroll" class="primary">Записать голос кандидата</button>
@@ -65,8 +67,9 @@
       </div>
       <div class="stack">
         <section class="card lav">
-          <h3>03 · Кто говорит сейчас</h3>
-          <div id="role" class="role" aria-live="polite">—</div>
+          <h3>03 · Предварительная подсказка</h3>
+          <div id="preview" class="preview">Предварительной подсказки пока нет</div>
+          <div id="decision">Ожидаем ответ кандидата</div>
         </section>
         <section id="final-report" class="card final-report" aria-live="polite" hidden>
           <div class="role-label">Завершение интервью</div>
