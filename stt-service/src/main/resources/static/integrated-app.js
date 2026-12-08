@@ -165,6 +165,8 @@ function renderTranscript(integration, phase) {
     : 'Промежуточный текст появится во время речи.';
 }
 function render(status) {
+  // Запоздавший ответ старого интервью не должен менять подсказки или подтверждать их в новой сессии.
+  if (sessionId && status.session_id && status.session_id !== sessionId) return;
   const phase = status.phase || 'idle', integration = status.integration || {};
   $('phase').textContent = ({idle:'Ожидание', enrolling:'Запись эталона · звук компьютера', preparing:'Создаём эталон',
     retry:'Повторите запись эталона', live:'Интервью идёт',

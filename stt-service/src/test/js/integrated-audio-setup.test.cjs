@@ -135,6 +135,16 @@ test('подсказка и решение показываются и подт�
   assert.match(h.element('decision').textContent, /отменено/);
 });
 
+test('запоздавшая подсказка предыдущего интервью не показывается в новой сессии', () => {
+  const h = harness();
+  h.sandbox.setSessionForTest('new-session');
+  h.sandbox.renderForTest({session_id:'old-session', phase:'live', integration:{
+    preview:{event_id:'old-preview', action:'ASK_FOLLOW_UP', coveragePercent:40, answerWords:3}
+  }});
+  assert.equal(h.element('preview').textContent, '');
+  assert.equal(h.calls.requests.filter(call => call.url === '/api/ui/seen').length, 0);
+});
+
 test('захват запрашивает AEC и подключает оба источника к контексту 16 кГц', async () => {
   const h = harness();
   await h.sandbox.prepareAudioForTest();
