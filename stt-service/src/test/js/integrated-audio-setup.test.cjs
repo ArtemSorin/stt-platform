@@ -69,7 +69,7 @@ function harness({rate = 16000, echoCancellation = true} = {}) {
       const response = typeof calls.responses === 'function' ? calls.responses(url, options) : calls.responses?.[url];
       return {ok:true, json:async () => response || {}};
     },
-    setInterval(){}, setTimeout(){}, clearTimeout(){}, performance:{now:() => 0}, console
+    setInterval(fn){ calls.poll = fn; }, setTimeout(){}, clearTimeout(){}, performance:{now:() => 0}, console
   };
   const source = fs.readFileSync(path.join(root, 'integrated-app.js'), 'utf8');
   vm.runInNewContext(source + `
@@ -143,6 +143,33 @@ test('запоздавшая подсказка предыдущего инте�
   }});
   assert.equal(h.element('preview').textContent, '');
   assert.equal(h.calls.requests.filter(call => call.url === '/api/ui/seen').length, 0);
+});
+
+test('после краткого обрыва опроса уточнение не подтверждается повторно', async () => {
+  const h = harness();
+  h.sandbox.setSessionForTest('session');
+  h.sandbox.setModeForTest('live');
+  h.element('tts-enabled').checked = false;
+  const status = {session_id:'session', phase:'live', integration:{
+    question:{number:1, followUp:true, followUpNumber:1, text:'Уточните ответ'},
+    decision:{event_id:'d1', action:'ASK_FOLLOW_UP', coveragePercent:40, answerWords:3}
+  }};
+  let disconnected = false;
+  h.calls.responses = url => {
+    if (url === '/api/status' && disconnected) throw new Error('Временный обрыв сети');
+    return url === '/api/status' ? status : {};
+  };
+  await h.calls.poll();
+  assert.equal(h.element('question').textContent, 'Уточните ответ');
+  await h.element('asked').onclick();
+  disconnected = true;
+  await h.calls.poll();
+  disconnected = false;
+  await h.calls.poll();
+  assert.equal(h.element('question').textContent, 'Уточните ответ');
+  assert.equal(h.element('asked').disabled, true);
+  assert.equal(h.calls.requests.filter(call => call.url === '/api/question/asked').length, 1);
+  assert.equal(h.calls.requests.filter(call => call.url === '/api/ui/seen').length, 1);
 });
 
 test('захват запрашивает AEC и подключает оба источника к контексту 16 кГц', async () => {
