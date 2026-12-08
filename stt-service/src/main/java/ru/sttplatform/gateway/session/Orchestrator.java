@@ -185,6 +185,8 @@ public final class Orchestrator implements AutoCloseable {
     private long expectedAnalyticsSequence = 1;
     private long nextAttemptId;
     private volatile long currentAttemptId;
+    /** Последнее подтверждённое событие вопроса для безопасного повтора браузерного запроса. */
+    private Object confirmedQuestionSequence;
     private final Thread sttWorker;
     private final ThreadPoolExecutor liveWhisperExecutor;
     private final Map<Long, LiveWhisperChunks> liveByStart = new ConcurrentHashMap<>();
@@ -425,7 +427,10 @@ public final class Orchestrator implements AutoCloseable {
                 event.put("attemptId", currentAttemptId);
                 journal("ready", event.get("audioStartSample") instanceof Number n ? n.longValue() : capturedSamples,
                         Json.map("attemptId", currentAttemptId, "questionId", question == null ? null : question.get("questionId"),
-                                "followUpId", question == null ? null : question.get("followUpId")));
+                                "followUpId", question == null ? null : question.get("followUpId"),
+                                "questionText", question == null ? null : question.get("text"),
+                                "spokenText", question == null ? null : question.get("spoken"),
+                                "questionSequence", question == null ? null : question.get("sequence")));
                 if (event.get("audioStartSample") instanceof Number start) {
                     LiveWhisperChunks attempt = liveByStart.remove(start.longValue());
                     if (attempt != null) liveByAttempt.put(currentAttemptId, attempt);
@@ -951,6 +956,8 @@ public final class Orchestrator implements AutoCloseable {
         if (question == null) throw new IllegalStateException("Сервис аналитики ещё не выдал вопрос.");
         if (questionPending || decisionRetracted)
             throw new IllegalStateException("Ожидается подтверждение следующего вопроса.");
+        Object questionSequence = question.get("sequence");
+        if (questionSequence != null && questionSequence.equals(confirmedQuestionSequence)) return;
         readySample = capturedSamples;
         answerStartSample = readySample;
         answerArmed = true;
@@ -968,6 +975,7 @@ public final class Orchestrator implements AutoCloseable {
         lastPeekSample = readySample;
         candidateDetector.reset();
         sendAnalytics(Json.map("type", "ready", "audioStartSample", readySample));
+        confirmedQuestionSequence = questionSequence;
         logQuietly(Json.map("type", "question_asked", "question", question,
                 "audio_s", capturedSamples / (double) RATE));
     }

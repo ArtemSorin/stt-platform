@@ -390,6 +390,7 @@ class OrchestratorPipelineTest {
         assertTrue(await(() -> orchestrator.status().get("question") != null, 3000));
         orchestrator.questionAsked();
         assertTrue(await(() -> firstOfType("ready") != null, 3000));
+        orchestrator.questionAsked();
         orchestrator.close();
         var lines = java.nio.file.Files.readAllLines(dir.resolve("interview-events.jsonl"));
         assertEquals(2, lines.size());
@@ -399,8 +400,32 @@ class OrchestratorPipelineTest {
         assertEquals("Q1", q.path("questionId").asText());
         assertEquals("ready", ready.path("type").asText());
         assertEquals("Q1", ready.path("questionId").asText());
+        assertEquals("Что такое JVM?", ready.path("questionText").asText());
+        assertEquals(q.path("eventSequence").asLong() + 1, ready.path("eventSequence").asLong());
         assertEquals(1, ready.path("attemptId").asInt());
         assertEquals(1, ready.path("eventSequence").asInt());
+    }
+
+    @Test
+    void journal_ignores_repeated_confirmation_but_keeps_distinct_identical_questions() throws Exception {
+        assertTrue(await(() -> firstOfType("start") != null, 3000));
+        push("question", "questionId", "Q1", "graceMs", 0, "text", "Одинаковый вопрос", "followUp", false);
+        assertTrue(await(() -> orchestrator.status().get("question") != null, 3000));
+        orchestrator.questionAsked();
+        orchestrator.questionAsked(); // Повтор после потери ответа HTTP не создаёт второе предъявление.
+        push("question", "questionId", "Q1", "graceMs", 0, "text", "Одинаковый вопрос", "followUp", false);
+        assertTrue(await(() -> ((Number) ((Map<?, ?>) orchestrator.status().get("question")).get("sequence")).longValue() == 2, 3000));
+        orchestrator.questionAsked();
+        orchestrator.close();
+        var ready = new java.util.ArrayList<JsonNode>();
+        for (String line : java.nio.file.Files.readAllLines(dir.resolve("interview-events.jsonl"))) {
+            JsonNode event = Json.tree(line);
+            if ("ready".equals(event.path("type").asText())) ready.add(event);
+        }
+        assertEquals(2, ready.size());
+        assertEquals(ready.get(0).path("questionText").asText(), ready.get(1).path("questionText").asText());
+        assertNotEquals(ready.get(0).path("questionSequence").asLong(), ready.get(1).path("questionSequence").asLong());
+        assertNotEquals(ready.get(0).path("attemptId").asLong(), ready.get(1).path("attemptId").asLong());
     }
 
     @Test
