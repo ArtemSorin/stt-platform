@@ -23,6 +23,18 @@ public final class InterviewExcelReport {
         return containsJavaQuestion ? ItOneReportTemplate.build(details) : LegacyInterviewExcelReport.build(details);
     }
 
+    /** Формирует анкету по подтверждённым вопросам сессии.
+     * @param details данные оценки и закреплённого каталога
+     * @param asked последовательность предъявлений или {@code null} для старого задания
+     * @return байты отчёта
+     * @throws IOException если данные нельзя безопасно разместить в шаблоне
+     */
+    public static byte[] build(InterviewDetails details, java.util.List<AskedQuestion> asked,
+                               java.util.List<OccurrenceAnswer> answers) throws IOException {
+        if (asked == null) return build(details);
+        return ItOneReportTemplate.build(details, asked, answers);
+    }
+
     private static Set<String> javaQuestionIds() {
         java.util.HashSet<String> ids = new java.util.HashSet<>();
         for (int i = 1; i <= 50; i++) ids.add("Q" + String.format(java.util.Locale.ROOT, "%03d", i));

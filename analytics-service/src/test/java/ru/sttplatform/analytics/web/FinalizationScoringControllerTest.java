@@ -36,6 +36,31 @@ import static org.mockito.Mockito.*;
 
 class FinalizationScoringControllerTest {
     @Test
+    void accepts_unconfirmed_skips_and_rejects_mismatched_answer_attempts() {
+        var asked = new ru.sttplatform.analytics.export.AskedQuestion(1, "Q1", null, "Вопрос", null, 2L, 10);
+        var correct = new FinalizationScoringController.Answer(1, "Q1", null, "Ответ", "whisper", false, 1L, false);
+        var invalid = new FinalizationScoringController.Answer(3, "Q2", null, "Ответ", "whisper", false, 1L, false);
+        assertDoesNotThrow(() -> org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+                FinalizationScoringController.class, "validateAnswerOccurrences", java.util.List.of(asked), java.util.List.of(correct)));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+                        FinalizationScoringController.class, "validateAnswerOccurrences", java.util.List.of(asked), java.util.List.of(invalid)));
+        var absentSkip = new FinalizationScoringController.Answer(2, "Q2", null, "", "whisper", false, 0L, true);
+        assertDoesNotThrow(() -> org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+                FinalizationScoringController.class, "validateAnswerOccurrences", java.util.List.of(asked), java.util.List.of(absentSkip)));
+    }
+    @Test
+    void validates_confirmed_occurrences_without_deduplicating_identical_text() {
+        var first = new ru.sttplatform.analytics.export.AskedQuestion(1, "Q1", null, "Одинаково", null, 2L, 10);
+        var second = new ru.sttplatform.analytics.export.AskedQuestion(2, "Q2", null, "Одинаково", null, 3L, 20);
+        assertDoesNotThrow(() -> org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+                FinalizationScoringController.class, "validateAskedQuestions", java.util.List.of(first, second)));
+        var duplicate = new ru.sttplatform.analytics.export.AskedQuestion(2, "Q2", null, "Одинаково", null, 2L, 20);
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+                        FinalizationScoringController.class, "validateAskedQuestions", java.util.List.of(first, duplicate)));
+    }
+    @Test
     void refusesUnknownCredentialsExpiredLeasesAndAlreadyPreparedResult() throws Exception {
         String token = "test-token-0123456789abcdef0123456789";
         var jobs = mock(FinalizationJobStore.class);

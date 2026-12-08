@@ -51,9 +51,16 @@ public final class FinalizationScoringController {
 
     /** Итоговый текст одной принятой попытки. */
     public record Answer(int answerId, String questionId, String followUpId, String text,
-                         String source, boolean transcriptIncomplete) {}
+                         String source, boolean transcriptIncomplete, Long attemptId, boolean skipped) {
+        public Answer(int answerId, String questionId, String followUpId, String text,
+                      String source, boolean transcriptIncomplete) {
+            this(answerId, questionId, followUpId, text, source, transcriptIncomplete, null, false);
+        }
+    }
     /** Ответы и источник транскрипции. */
-    public record Request(String transcriptSource, List<Answer> answers) {}
+    public record Request(String transcriptSource, List<Answer> answers, List<ru.sttplatform.analytics.export.AskedQuestion> askedQuestions) {
+        public Request(String transcriptSource, List<Answer> answers) { this(transcriptSource, answers, null); }
+    }
 
     /** Строит XLSX по закреплённой версии банка; публикацию выполняет обработчик.
      * @param presented внутренний секрет
@@ -97,6 +104,8 @@ public final class FinalizationScoringController {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "Неизвестная версия снимка");
         if (request.answers() == null || request.answers().size() > 10000)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Неверный список ответов");
+        validateAskedQuestions(request.askedQuestions());
+        validateAnswerOccurrences(request.askedQuestions(), request.answers());
         List<Level> levels = new java.util.ArrayList<>();
         saved.path("levels").forEach(level -> levels.add(Level.parse(level.asText())));
         var knowledge = InterviewConfig.catalogKnowledge(properties, catalog.bind(id));
@@ -104,7 +113,9 @@ public final class FinalizationScoringController {
         AtomicReference<byte[]> xlsx = new AtomicReference<>();
         AtomicReference<String> error = new AtomicReference<>();
         AtomicReference<Map<String, Object>> report = new AtomicReference<>();
-        var live = new LiveInterview(speech, new InterviewSession(knowledge, levels, policy),
+        var session = new InterviewSession(knowledge, levels, policy);
+        var snapshot = mapper.treeToValue(saved.path("snapshot"), LiveInterview.FinalizationSnapshot.class);
+        var live = new LiveInterview(speech, session,
                 new EndpointDetector(new EndpointDetector.Config()), event -> {
                     if (event.containsKey("excelError")) error.set(String.valueOf(event.get("excelError")));
                     if ("report".equals(event.get("type"))) {
@@ -117,11 +128,17 @@ public final class FinalizationScoringController {
         live.setJudge(judgeProperties.enabled() ? judge : null, judgeProperties.decisionDeadlineMs());
         live.setRefinementWait(properties.whisperWaitMs());
         live.setExport(details -> {
-            xlsx.set(InterviewExcelReport.build(details));
+            var resultsByAnswer = request.askedQuestions() == null
+                    ? java.util.Map.<Integer, InterviewDetails.QuestionDetail>of()
+                    : session.detailsByAnswer(details, snapshot.answerRefs());
+            var occurrenceAnswers = request.answers().stream().filter(answer -> answer.attemptId() != null)
+                    .map(answer -> new ru.sttplatform.analytics.export.OccurrenceAnswer(
+                            answer.attemptId(), answer.text(), resultsByAnswer.get(answer.answerId()))).toList();
+            xlsx.set(InterviewExcelReport.build(details, request.askedQuestions(), occurrenceAnswers));
             return new ReportExporter.Result("report.xlsx", "", null);
         }, "", Map.of());
         try {
-            live.restoreFinalizationSnapshot(mapper.treeToValue(saved.path("snapshot"), LiveInterview.FinalizationSnapshot.class));
+            live.restoreFinalizationSnapshot(snapshot);
             live.onFinalSource(request.transcriptSource());
             for (var answer : request.answers()) {
                 if (answer == null) throw new IllegalArgumentException("Пустой ответ");
@@ -138,6 +155,43 @@ public final class FinalizationScoringController {
         } finally {
             live.close();
             speech.close();
+        }
+    }
+
+    private static void validateAnswerOccurrences(List<ru.sttplatform.analytics.export.AskedQuestion> questions,
+                                                  List<Answer> answers) {
+        if (questions != null) {
+            var attempts = new java.util.HashMap<Long, ru.sttplatform.analytics.export.AskedQuestion>();
+            for (var asked : questions) attempts.put(asked.attemptId(), asked);
+            for (var answer : answers) {
+                var asked = answer == null || answer.attemptId() == null ? null : attempts.get(answer.attemptId());
+                if (asked == null && answer != null && answer.skipped()
+                        && (answer.text() == null || answer.text().isBlank())) continue;
+                if (asked == null || !java.util.Objects.equals(asked.questionId(), answer.questionId())
+                        || !java.util.Objects.equals(asked.followUpId(), answer.followUpId()))
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Ответ не соответствует подтверждённому вопросу");
+            }
+        }
+    }
+
+    /** Проверяет последовательность предъявлений, переданную из завершённого журнала.
+     * Старые задания могут не содержать этот список.
+     */
+    private static void validateAskedQuestions(List<ru.sttplatform.analytics.export.AskedQuestion> questions) {
+        if (questions == null) return;
+        if (questions.size() > 10000)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Слишком много заданных вопросов");
+        long previousAttempt = 0;
+        long previousSample = -1;
+        var seenSequences = new java.util.HashSet<Long>();
+        for (var question : questions) {
+            if (question == null || question.attemptId() <= previousAttempt
+                    || question.audioSample() < previousSample || question.questionId() == null
+                    || question.questionId().isBlank()
+                    || (question.questionSequence() != null && !seenSequences.add(question.questionSequence())))
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Неверная последовательность заданных вопросов");
+            previousAttempt = question.attemptId();
+            previousSample = question.audioSample();
         }
     }
 }

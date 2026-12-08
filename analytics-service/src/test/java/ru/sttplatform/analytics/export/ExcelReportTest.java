@@ -25,6 +25,88 @@ import java.util.zip.ZipInputStream;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ExcelReportTest {
+    @Test
+    void comments_contain_only_answers_of_the_corresponding_occurrences() throws Exception {
+        var details = ItOneTestBank.details(1.0);
+        var asked = List.of(
+                new AskedQuestion(1, "Q001", null, "Первый", null, 2L, 10),
+                new AskedQuestion(2, "Q001", "F1", "Уточнение", null, 3L, 20),
+                new AskedQuestion(3, "Q002", null, "Второй", null, 4L, 30));
+        var answers = List.of(new OccurrenceAnswer(1, "Ответ первый"),
+                new OccurrenceAnswer(2, "Ответ уточнения"), new OccurrenceAnswer(3, "Ответ второй"));
+        var parts = unzip(ItOneReportTemplate.build(details, asked, answers));
+        var sheet = parse(parts.get("xl/worksheets/sheet2.xml"));
+        var strings = sharedStrings(parts);
+        assertEquals("Первый\nУВ: Уточнение", value(sheet, "E2", strings));
+        assertEquals("Второй", value(sheet, "E3", strings));
+        Element secondRow = (Element) sheet.getElementsByTagNameNS(MAIN_NS, "row").item(2);
+        assertEquals("3", secondRow.getAttribute("r"));
+        assertFalse("1".equals(secondRow.getAttribute("hidden")));
+        assertEquals("", value(sheet, "E4", strings));
+        assertTrue(value(sheet, "I2", strings).contains("Ответ уточнения"));
+        assertFalse(value(sheet, "I2", strings).contains("Ответ второй"));
+        assertTrue(value(sheet, "I3", strings).contains("Ответ второй"));
+    }
+    @Test
+    void summary_follows_the_asked_mandatory_question_to_its_actual_row() throws Exception {
+        var base = ItOneTestBank.details(1.0);
+        var details = withAnsweredQuestion(base, "Q013", base.questions().get(0));
+        var asked = List.of(new AskedQuestion(1, "Q013", null, "Фактический вопрос", null, 2L, 10));
+        var parts = unzip(ItOneReportTemplate.build(details, asked,
+                List.of(new OccurrenceAnswer(1, "Ответ", base.questions().get(0)))));
+        var summary = parse(parts.get("xl/worksheets/sheet1.xml"));
+        var strings = sharedStrings(parts);
+        assertEquals("Фактический вопрос", value(summary, "C22", strings));
+        assertEquals("5", value(summary, "G22", strings));
+        assertTrue(formulas(parts).get("xl/worksheets/sheet1.xml!C22").contains("E2"));
+        assertTrue(formulas(parts).get("xl/worksheets/sheet1.xml!G22").contains("F2"));
+        assertEquals("", value(summary, "C23", strings));
+        assertEquals("5", value(summary, "G13", strings));
+        assertEquals("0", value(summary, "G12", strings));
+        assertEquals("Java и основы ООП", value(summary, "C12", strings));
+        assertEquals("Java-платформа, параллелизм и качество", value(summary, "C13", strings));
+        assertTrue(formulas(parts).get("xl/worksheets/sheet1.xml!C13").contains("Java-платформа"));
+        assertTrue(value(summary, "D5", strings).contains("Оценок FRIDA: 1"));
+        assertTrue(formulas(parts).get("xl/worksheets/sheet1.xml!G13").contains("F2"));
+    }
+    @Test
+    void repeated_question_uses_its_own_occurrence_score() throws Exception {
+        var strong = ItOneTestBank.details(1.0);
+        var weak = ItOneTestBank.details(0.0);
+        var asked = List.of(new AskedQuestion(1, "Q001", null, "Одинаковый вопрос", null, 2L, 10),
+                new AskedQuestion(2, "Q001", null, "Одинаковый вопрос", null, 3L, 20));
+        var answers = List.of(new OccurrenceAnswer(1, "Первый ответ", strong.questions().get(0)),
+                new OccurrenceAnswer(2, "Второй ответ", weak.questions().get(0)));
+        var parts = unzip(ItOneReportTemplate.build(strong, asked, answers));
+        var sheet = parse(parts.get("xl/worksheets/sheet2.xml"));
+        var strings = sharedStrings(parts);
+        assertEquals("5", value(sheet, "F2", strings));
+        assertNotEquals(value(sheet, "F2", strings), value(sheet, "F3", strings));
+        assertTrue(value(sheet, "I2", strings).contains("Первый ответ"));
+        assertTrue(value(sheet, "I3", strings).contains("Второй ответ"));
+    }
+    @Test
+    void oversized_question_is_rejected_instead_of_silently_truncated() throws Exception {
+        var asked = List.of(new AskedQuestion(1, "Q001", null, "В".repeat(32768), null, 2L, 10));
+        IOException error = assertThrows(IOException.class, () -> ItOneReportTemplate.build(ItOneTestBank.details(1.0), asked));
+        assertTrue(error.getMessage().contains("E2"));
+    }
+    @Test
+    void merged_topic_cell_keeps_each_question_topic_in_its_own_comment() throws Exception {
+        var details = ItOneTestBank.details(1.0);
+        var first = details.reportQuestions().stream().filter(q -> q.questionId().equals("Q001")).findFirst().orElseThrow();
+        var second = details.reportQuestions().stream().filter(q -> q.questionId().equals("Q013")).findFirst().orElseThrow();
+        var asked = List.of(new AskedQuestion(1, "Q001", null, "Первый", null, 2L, 10),
+                new AskedQuestion(2, "Q013", null, "Второй", null, 3L, 20));
+        var parts = unzip(ItOneReportTemplate.build(details, asked));
+        var sheet = parse(parts.get("xl/worksheets/sheet2.xml"));
+        var strings = sharedStrings(parts);
+        assertTrue(value(sheet, "B2", strings).contains(first.topic()));
+        assertTrue(value(sheet, "B2", strings).contains(second.topic()));
+        assertTrue(value(sheet, "I2", strings).contains("Тема: " + first.topic()));
+        assertTrue(value(sheet, "I3", strings).contains("Тема: " + second.topic()));
+        assertEquals("", value(sheet, "B3", strings));
+    }
     private static final String MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     private static final String CELL_INDEX_KEY = ExcelReportTest.class.getName() + ".cellIndex";
 

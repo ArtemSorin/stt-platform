@@ -855,6 +855,31 @@ public final class InterviewSession {
                 settings == null ? java.util.Map.of() : settings, kb.bankVersion(), reportQuestions);
     }
 
+    /** Сопоставляет результаты с координатами попыток снимка, не объединяя повторные вопросы по ID банка.
+     * @param details результат этой сессии после окончательного анализа
+     * @param refs сохранённые координаты принятых ответов
+     * @return результаты по ID ответов; пропущенные вопросы отсутствуют
+     */
+    public synchronized java.util.Map<Integer, InterviewDetails.QuestionDetail> detailsByAnswer(
+            InterviewDetails details, java.util.Map<Integer, SavedAttemptRef> refs) {
+        var byRun = new java.util.HashMap<Integer, InterviewDetails.QuestionDetail>();
+        int detailIndex = 0;
+        for (int i = 0; i < runs.size(); i++) {
+            QuestionRun run = runs.get(i);
+            if (!run.attempts.get(0).answered || InterviewScorer.scoreRun(kb, run) == null) continue;
+            if (detailIndex >= details.questions().size()) throw new IllegalStateException("Несогласованные результаты вопросов");
+            byRun.put(i, details.questions().get(detailIndex++));
+        }
+        if (detailIndex != details.questions().size()) throw new IllegalStateException("Несогласованные результаты вопросов");
+        var result = new java.util.HashMap<Integer, InterviewDetails.QuestionDetail>();
+        refs.forEach((id, ref) -> {
+            restoreAttemptRef(ref); // Проверяем обе координаты до использования.
+            var detail = byRun.get(ref.runIndex());
+            if (detail != null) result.put(id, detail);
+        });
+        return java.util.Map.copyOf(result);
+    }
+
     /** Короткий комментарий системы по вопросу: почему приняты такие решения и что бросилось в глаза. */
     private static String comment(QuestionRun r, InterviewScorer.RunScore rs) {
         List<String> parts = new ArrayList<>();

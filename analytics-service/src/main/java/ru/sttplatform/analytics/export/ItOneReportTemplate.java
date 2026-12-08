@@ -58,6 +58,28 @@ public final class ItOneReportTemplate {
      * @throws IOException если шаблон или XML-пакет недоступен либо повреждён
      */
     public static byte[] build(InterviewDetails details) throws IOException {
+        return build(details, null);
+    }
+
+    /** Строит анкету по подтверждённой последовательности, либо по старому снимку.
+     * @param details данные оценки
+     * @param asked предъявления из журнала, {@code null} для старого формата
+     * @return готовая книга
+     * @throws IOException если данные или шаблон повреждены
+     */
+    public static byte[] build(InterviewDetails details, List<AskedQuestion> asked) throws IOException {
+        return build(details, asked, List.of());
+    }
+
+    /** Формирует книгу с ответами, связанными с предъявлениями.
+     * @param details данные оценки
+     * @param asked подтверждённые вопросы
+     * @param answers итоговые ответы по номеру попытки
+     * @return готовая книга
+     * @throws IOException если данные нельзя разместить в шаблоне
+     */
+    public static byte[] build(InterviewDetails details, List<AskedQuestion> asked,
+                               List<OccurrenceAnswer> answers) throws IOException {
         if (details == null) throw new IllegalArgumentException("Нет данных интервью для XLSX");
         byte[] template = readTemplate();
         ItOneReportLayout layout = ItOneReportLayout.load();
@@ -69,18 +91,91 @@ public final class ItOneReportTemplate {
         Document tasks = parse(required(parts, "xl/worksheets/sheet3.xml"));
         Map<Integer, Integer> scores = new HashMap<>();
 
-        fillSummaryMetadata(summary, details, questions, layout);
+        List<ItOneAssessment.Result> occurrenceAssessments = asked == null ? null : new ArrayList<>();
+        fillSummaryMetadata(summary, details, questions, layout, occurrenceAssessments);
         clearQuestionContent(questionSheet);
-        fillQuestions(questionSheet, questions, layout, scores);
+        if (asked == null) fillQuestions(questionSheet, questions, layout, scores);
+        else {
+            fillAskedQuestions(questionSheet, questions, layout, scores, asked, answers, occurrenceAssessments);
+            setInline(summary, "D5", summaryText(details, questions, layout, occurrenceAssessments));
+        }
+        if (asked != null) clearCell(questionSheet, "D55");
         clearTaskExamples(tasks);
         updateQuestionFormulaCaches(questionSheet, scores);
-        updateSummaryFormulaCaches(summary, questionSheet, scores, layout);
+        updateSummaryFormulaCaches(summary, questionSheet, scores, layout, asked);
 
         parts.put("xl/worksheets/sheet1.xml", serialize(summary));
         parts.put("xl/worksheets/sheet2.xml", serialize(questionSheet));
         parts.put("xl/worksheets/sheet3.xml", serialize(tasks));
         compactSharedStrings(parts);
         return zip(parts);
+    }
+
+    private static void fillAskedQuestions(Document sheet, Map<String, InterviewDetails.ReportQuestion> questions,
+                                           ItOneReportLayout layout, Map<Integer, Integer> scores,
+                                           List<AskedQuestion> asked, List<OccurrenceAnswer> answers,
+                                           List<ItOneAssessment.Result> assessments) throws IOException {
+        var groups = AskedQuestionGroups.group(asked, questions.keySet());
+        Map<Long, String> answerText = new HashMap<>();
+        Map<Long, InterviewDetails.QuestionDetail> answerResults = new HashMap<>();
+        for (var answer : answers) {
+            if (answerText.putIfAbsent(answer.attemptId(), answer.text() == null ? "" : answer.text()) != null)
+                throw new IOException("Повторный ответ одной попытки");
+            if (answer.result() != null) answerResults.put(answer.attemptId(), answer.result());
+        }
+        var rows = layout.bindings().stream().map(ItOneReportLayout.RowBinding::row).sorted().toList();
+        if (groups.size() > rows.size()) throw new IOException("Недостаточно строк шаблона для заданных вопросов");
+        // Столбец B объединяет несколько строк, поэтому его нельзя заполнять как отдельные ячейки.
+        Map<Integer, java.util.Set<String>> topicsByMergedCell = new LinkedHashMap<>();
+        for (int i = 0; i < groups.size(); i++) {
+            int row = rows.get(i);
+            int anchor = row <= 9 ? 2 : row <= 30 ? 11 : row <= 42 ? 32 : row <= 57 ? 44 : 59;
+            topicsByMergedCell.computeIfAbsent(anchor, ignored -> new java.util.LinkedHashSet<>())
+                    .add(questions.get(groups.get(i).main().questionId()).topic());
+        }
+        for (var entry : topicsByMergedCell.entrySet())
+            setInline(sheet, "B" + entry.getKey(), String.join(", ", entry.getValue()));
+        for (int i = 0; i < groups.size(); i++) {
+            var group = groups.get(i);
+            int row = rows.get(i);
+            // В образце часть строк скрыта: предъявленный вопрос должен оставаться видимым.
+            ((Element) cell(sheet, "E" + row).getParentNode()).removeAttribute("hidden");
+            var question = questions.get(group.main().questionId());
+            StringBuilder prompt = new StringBuilder(group.main().text());
+            for (var followUp : group.followUps()) prompt.append("\nУВ: ").append(followUp.text());
+            setInline(sheet, "E" + row, prompt.toString());
+            setInline(sheet, "K" + row, question.criteria());
+            setInline(sheet, "L" + row, question.criteria());
+            setInline(sheet, "M" + row, question.criteria());
+            setInline(sheet, "N" + row, question.reference());
+            InterviewDetails.QuestionDetail result = null;
+            for (var occurrence : java.util.stream.Stream.concat(
+                    java.util.stream.Stream.of(group.main()), group.followUps().stream()).toList()) {
+                var candidate = answerResults.get(occurrence.attemptId());
+                if (candidate != null && result != null && candidate != result)
+                    throw new IOException("Ответы одного вопроса относятся к разным предъявлениям");
+                if (candidate != null) result = candidate;
+            }
+            var occurrenceQuestion = new InterviewDetails.ReportQuestion(question.questionId(), question.level(),
+                    question.topic(), question.question(), question.reference(), question.criteria(), question.followUps(),
+                    result == null ? InterviewDetails.AnswerState.SKIPPED : InterviewDetails.AnswerState.ANSWERED, result);
+            var assessment = ItOneAssessment.evaluate(occurrenceQuestion);
+            assessments.add(assessment);
+            StringBuilder comment = new StringBuilder("Тема: ").append(question.topic()).append("\n")
+                    .append(assessment.comment());
+            for (var occurrence : java.util.stream.Stream.concat(
+                    java.util.stream.Stream.of(group.main()), group.followUps().stream()).toList()) {
+                String answer = answerText.get(occurrence.attemptId());
+                if (answer != null && !answer.isBlank())
+                    comment.append("\nОтвет на ").append(occurrence.followUpId() == null ? "вопрос" : "уточнение")
+                            .append(": ").append(answer);
+            }
+            setInline(sheet, "I" + row, comment.toString());
+            if (assessment.score() != null) {
+                setNumber(sheet, "F" + row, assessment.score());
+                scores.put(row, assessment.score());
+            }
+        }
     }
 
     private static byte[] readTemplate() throws IOException {
@@ -114,24 +209,26 @@ public final class ItOneReportTemplate {
 
     private static void fillSummaryMetadata(Document summary, InterviewDetails details,
                                             Map<String, InterviewDetails.ReportQuestion> questions,
-                                            ItOneReportLayout layout) throws IOException {
+                                            ItOneReportLayout layout, List<ItOneAssessment.Result> assessments) throws IOException {
         setInline(summary, "D2", details.candidate());
         clearCell(summary, "D3"); // Имя интервьюера заполняется только из реальных метаданных.
         String date = details.startedAt() == null ? ""
                 : DATE.format(details.startedAt().atZone(ZoneId.of("Europe/Moscow")).toLocalDate());
         setInline(summary, "D4", date);
-        setInline(summary, "D5", summaryText(details, questions, layout));
+        setInline(summary, "D5", summaryText(details, questions, layout, assessments));
         clearCell(summary, "D6"); // Ручная оценка не подменяется автоматической.
     }
 
     private static String summaryText(InterviewDetails details,
                                       Map<String, InterviewDetails.ReportQuestion> questions,
-                                      ItOneReportLayout layout) {
+                                      ItOneReportLayout layout, List<ItOneAssessment.Result> occurrenceAssessments) {
         int frida = 0, partial = 0, fallback = 0, withoutScore = 0;
-        for (ItOneReportLayout.RowBinding binding : layout.bindings()) {
-            InterviewDetails.ReportQuestion question = questions.get(binding.questionId());
-            if (question == null) { withoutScore++; continue; }
-            ItOneAssessment.Result assessment = ItOneAssessment.evaluate(question);
+        var assessments = occurrenceAssessments == null ? layout.bindings().stream()
+                .map(binding -> questions.get(binding.questionId()))
+                .map(question -> question == null ? null : ItOneAssessment.evaluate(question)).toList()
+                : occurrenceAssessments;
+        for (ItOneAssessment.Result assessment : assessments) {
+            if (assessment == null) { withoutScore++; continue; }
             switch (assessment.source()) {
                 case FRIDA -> frida++;
                 case PARTIAL_FRIDA -> partial++;
@@ -239,7 +336,7 @@ public final class ItOneReportTemplate {
 
     private static void updateSummaryFormulaCaches(Document summary, Document questionSheet,
                                                   Map<Integer, Integer> scores,
-                                                  ItOneReportLayout layout) throws IOException {
+                                                  ItOneReportLayout layout, List<AskedQuestion> asked) throws IOException {
         setFormulaCache(summary, "C12", FormulaValue.text(cellText(questionSheet, "B2")));
         setFormulaCache(summary, "C13", FormulaValue.text(cellText(questionSheet, "B11")));
         setFormulaCache(summary, "C14", FormulaValue.text(cellText(questionSheet, "B59")));
@@ -256,18 +353,63 @@ public final class ItOneReportTemplate {
         roleAverages.put("SENIOR_PROFILE", average(scores, 56, 58));
         Map<String, String> summaryRefs = Map.of("JAVA_FOUNDATION", "G12", "JAVA_PLATFORM", "G13",
                 "JAVA_BACKEND", "G14", "JAVA_DATA", "G15", "SENIOR_PROFILE", "G19");
+        if (asked != null) {
+            for (var entry : Map.of("JAVA_FOUNDATION", "C12", "JAVA_PLATFORM", "C13",
+                    "JAVA_BACKEND", "C14", "JAVA_DATA", "C15").entrySet()) {
+                String title = layout.bindings().stream().filter(item -> item.summaryRole().equals(entry.getKey()))
+                        .findFirst().orElseThrow(() -> new IOException("Отсутствует группа отчёта")).sectionTitle();
+                child(cell(summary, entry.getValue()), "f").setTextContent("\"" + title.replace("\"", "\"\"") + "\"");
+                setFormulaCache(summary, entry.getValue(), FormulaValue.text(title));
+            }
+            var slots = layout.bindings().stream().map(ItOneReportLayout.RowBinding::row).sorted().toList();
+            Map<String, List<Integer>> groupedRows = new HashMap<>();
+            int slot = 0;
+            for (AskedQuestion question : asked) {
+                if (question.followUpId() != null) continue;
+                var binding = layout.bindings().stream()
+                        .filter(item -> item.questionId().equals(question.questionId())).findFirst()
+                        .orElseThrow(() -> new IOException("Вопрос отсутствует в карте отчёта"));
+                groupedRows.computeIfAbsent(binding.summaryRole(), ignored -> new ArrayList<>()).add(slots.get(slot++));
+            }
+            for (var entry : summaryRefs.entrySet()) {
+                var group = groupedRows.getOrDefault(entry.getKey(), List.of());
+                String refs = group.stream().map(row -> "Вопросы!F" + row)
+                        .collect(java.util.stream.Collectors.joining(","));
+                String formula = group.isEmpty() ? "0" : "IF(COUNT(" + refs + ")=0,0,AVERAGE(" + refs + "))";
+                child(cell(summary, entry.getValue()), "f").setTextContent(formula);
+                double mean = group.stream().filter(scores::containsKey).mapToInt(scores::get).average().orElse(0);
+                roleAverages.put(entry.getKey(), mean);
+            }
+        }
         for (Map.Entry<String, String> item : summaryRefs.entrySet())
             setFormulaCache(summary, item.getValue(), FormulaValue.number(roleAverages.get(item.getKey())));
         setFormulaCache(summary, "G16", FormulaValue.number(0));
         setFormulaCache(summary, "G17", FormulaValue.number(0));
         setFormulaCache(summary, "G18", FormulaValue.number(0));
 
-        List<Integer> mandatoryRows = layout.bindings().stream().filter(ItOneReportLayout.RowBinding::mandatory)
-                .map(ItOneReportLayout.RowBinding::row).sorted().toList();
-        if (mandatoryRows.size() != 5) throw new IOException("Неверное число обязательных вопросов в карте IT One");
-        for (int i = 0; i < mandatoryRows.size(); i++) {
+        var mandatory = layout.bindings().stream().filter(ItOneReportLayout.RowBinding::mandatory)
+                .sorted(java.util.Comparator.comparingInt(ItOneReportLayout.RowBinding::row)).toList();
+        if (mandatory.size() != 5) throw new IOException("Неверное число обязательных вопросов в карте IT One");
+        Map<String, Integer> actualRows = new HashMap<>();
+        if (asked != null) {
+            var slots = layout.bindings().stream().map(ItOneReportLayout.RowBinding::row).sorted().toList();
+            int slot = 0;
+            for (AskedQuestion question : asked) if (question.followUpId() == null)
+                actualRows.putIfAbsent(question.questionId(), slots.get(slot++));
+        }
+        for (int i = 0; i < mandatory.size(); i++) {
             int row = 22 + i;
-            int questionRow = mandatoryRows.get(i);
+            Integer questionRow = asked == null ? Integer.valueOf(mandatory.get(i).row()) : actualRows.get(mandatory.get(i).questionId());
+            if (asked != null) {
+                child(cell(summary, "C" + row), "f").setTextContent(questionRow == null ? "\"\"" : "Вопросы!E" + questionRow);
+                child(cell(summary, "G" + row), "f").setTextContent(questionRow == null ? "\"\""
+                        : "IF(Вопросы!F" + questionRow + " = \"\", \"\", Вопросы!F" + questionRow + ")");
+            }
+            if (questionRow == null) {
+                setFormulaCache(summary, "C" + row, FormulaValue.text(""));
+                setFormulaCache(summary, "G" + row, FormulaValue.text(""));
+                continue;
+            }
             setFormulaCache(summary, "C" + row, FormulaValue.text(cellText(questionSheet, "E" + questionRow)));
             Integer score = scores.get(questionRow);
             setFormulaCache(summary, "G" + row, score == null ? FormulaValue.text("") : FormulaValue.number(score));
@@ -328,6 +470,9 @@ public final class ItOneReportTemplate {
     }
 
     private static void setInline(Document sheet, String address, String value) throws IOException {
+        // Excel не хранит текст свыше 32767 UTF-16 единиц в одной ячейке.
+        if (value != null && value.length() > 32767)
+            throw new IOException("Текст не помещается в ячейку Excel " + address);
         Element target = cell(sheet, address);
         if (child(target, "f") != null) throw new IOException("Нельзя заменять формулу в " + address);
         removeValues(target);
