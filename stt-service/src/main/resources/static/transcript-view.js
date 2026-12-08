@@ -9,14 +9,19 @@
       if (!response.ok) throw new Error('HTTP ' + response.status);
       const value = await response.text();
       if (number === requestNumber) {
-        el('transcript-full').textContent = value || 'Речь не распознана.';
+        el('transcript-full').textContent = (value || 'Речь не распознана.')
+          .replace(/\(резерв Vosk\)/gi, '(резервное распознавание)');
         actions.hidden = false;
         el('transcript-result-state').textContent = value.includes('(резерв Vosk)') || value.includes('[Аудио этого участка не распознано]')
           ? 'Транскрипция готова с резервом или нераспознанными участками. Проверьте отмеченные фрагменты.'
           : 'Транскрипция готова.';
       }
     } catch (error) {
-      if (number === requestNumber) { loadedKey = ''; actions.hidden = true; el('transcript-result-state').textContent = 'Не удалось прочитать транскрипцию: ' + error.message; }
+      if (number === requestNumber) {
+        loadedKey = '';
+        actions.hidden = false;
+        el('transcript-result-state').textContent = 'Не удалось загрузить транскрипцию. Попробуйте другой вариант или скачайте архив.';
+      }
     }
   }
   function ready(id, value) {
@@ -43,12 +48,10 @@
       if (archiveSession && archiveSession === id && !['live','degraded','enrolling','preparing'].includes(phase)) return;
       if (archiveSession && archiveSession !== id) archiveSession = '';
       if (value && id) ready(id, value);
-      else if (error) { panel.hidden = false; actions.hidden = true; el('transcript-result-state').textContent = String(error).replace(/whisper/gi, 'итоговое распознавание'); }
+      else if (error) { panel.hidden = false; actions.hidden = true; el('transcript-result-state').textContent = 'Не удалось подготовить транскрипцию. Проверьте архив или повторите попытку позже.'; }
       else if (phase === 'stopping') {
         panel.hidden = false; actions.hidden = true;
-        el('transcript-result-state').textContent = progress
-          ? `Обрабатываем запись: ${progress.done} из ${progress.total} каналов.`
-          : 'Готовим полную транскрипцию после интервью.';
+        el('transcript-result-state').textContent = 'Готовим полную транскрипцию после интервью.';
       }
       else if (phase === 'live' || phase === 'degraded' || phase === 'enrolling' || phase === 'preparing') {
         ++requestNumber; loadedKey = ''; panel.hidden = true; actions.hidden = true;

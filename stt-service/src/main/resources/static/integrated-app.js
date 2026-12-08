@@ -6,7 +6,8 @@ let stream, display, context, micSource, systemSource, worklet, sessionId;
 let mode = 'idle', sequence = 0, closing = false, finishRequested = false, pending = Promise.resolve(), stopResolver, workletFailed = false;
 let enrollmentStartedAt = 0, enrollmentTimer, enrollmentFinishing = false;
 let startTime = 0, polling = false, currentQuestionKey = '', scheduledQuestionKey = '', questionTimer;
-let lastDecision = '', lastPreviewKey = '', lastPreviewId = '', lastReportSignature = '', eventLines = [];
+let lastDecision = '', lastPreviewKey = '', lastPreviewId = '', lastReportSignature = '';
+let noticeSource = '';
 let voices = [], activeQuestion = null, questionBlocked = false, questionRetracted = false;
 // Поколение отсеивает запоздавшие события отменённой озвучки и предыдущего интервью.
 let ttsGeneration = 0, ttsWatchdog, questionReady = false, ttsInProgress = false, ttsManualRequired = false;
@@ -21,46 +22,46 @@ async function request(path, body, headers = {}) {
   if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
   return data;
 }
-function showError(message) { $('error').textContent = String(message).replace(/whisper/gi, 'итоговое распознавание'); $('error').hidden = false; }
-function clearError() { $('error').hidden = true; }
+// В пользовательском блоке остаётся следующий шаг; подробности ошибки сохраняются в служебных журналах.
+function showNotice(message, source = 'action') {
+  noticeSource = source;
+  $('error').textContent = message;
+  $('error').hidden = false;
+}
+function showError() { showNotice('Не удалось выполнить действие. Проверьте подключение и попробуйте ещё раз.'); }
+function clearError() { noticeSource = ''; $('error').hidden = true; }
 function time(seconds) {
   const value = Math.floor(seconds);
   return `${String(Math.floor(value / 60)).padStart(2, '0')}:${String(value % 60).padStart(2, '0')}`;
 }
-function log(message) {
-  const row = document.createElement('div');
-  row.textContent = `${new Date().toLocaleTimeString()} · ${message}`;
-  $('log').prepend(row); eventLines.unshift(row);
-  while (eventLines.length > 35) eventLines.pop()?.remove();
-}
 function recordTts(event, questionText, voice) {
   request('/api/tts/event', JSON.stringify({event, question:questionText,
     voice:voice?.name || '', voice_lang:voice?.lang || ''}), {'Content-Type':'application/json'})
-    .catch(error => showError(error.message));
+    .catch(() => {});
 }
 function actionText(action) {
   return ({ASK_FOLLOW_UP:'Нужно уточнение', NEXT_QUESTION:'Ответ достаточный · следующий вопрос',
-    FINISH:'Вопросы завершены'})[action] || action || 'Решение';
+    FINISH:'Вопросы завершены'})[action] || 'Решение';
 }
 function scoreText(value) {
   if (value == null || value === '') return '—';
   const number = Number(value);
   return Number.isFinite(number) ? number.toLocaleString('ru-RU', {maximumFractionDigits:2}) : String(value);
 }
-function renderFinalReport(report, excel, phase) {
+function renderFinalReport(report, excel, phase, incomplete = false) {
   const panel = $('final-report'), body = $('report-body');
   const download = $('report-download');
   if (excel?.url) {
     download.href = excel.url;
     download.hidden = false;
-    download.textContent = `Скачать XLSX-отчёт${excel.file ? ` · ${excel.file}` : ''}`;
+    download.textContent = 'Скачать XLSX-отчёт';
   } else download.hidden = true;
   if (!report) {
     body.hidden = true;
     if (finishRequested || phase === 'stopping') {
       panel.hidden = false;
       $('report-state').textContent = phase === 'error'
-        ? 'Итоговый отчёт не получен. Проверьте ошибку обработки и файлы результата.'
+        ? 'Не удалось подготовить отчёт. Проверьте доступные материалы в архиве.'
         : 'Завершаем обработку аудио и ждём итоговый отчёт.';
     } else panel.hidden = true;
     return;
@@ -75,6 +76,7 @@ function renderFinalReport(report, excel, phase) {
   $('report-verdict').textContent = report.verdict || 'Оценка завершена';
   const answered = report.answeredQuestions ?? '—', planned = report.plannedQuestions ?? '—';
   $('report-counts').textContent = `${report.finishedEarly ? 'Интервью завершено досрочно' : 'Интервью завершено'} · отвечено на ${answered} из ${planned} вопросов.`;
+  if (incomplete) $('report-counts').textContent += ' Проверьте транскрипцию: часть результата может быть неполной.';
 
   const dimensions = [
     ['Полнота', 'completeness'], ['Техническая точность', 'technical'],
@@ -124,26 +126,18 @@ window.onArchiveResult = async (id, data) => {
     if ((sessionId && sessionId !== id) || !value.report) return;
     archivedReport = value;
     archivedReportSession = id;
-    renderFinalReport(value.report, {url:'/api/interviews/' + encodeURIComponent(id) + '/artifacts/report_xlsx'}, 'finished');
-    showArchiveReportWarnings(value);
+    renderFinalReport(value.report, {url:'/api/interviews/' + encodeURIComponent(id) + '/artifacts/report_xlsx'}, 'finished', reportIsIncomplete(value));
   } catch (_) {
     $('final-report').hidden = false;
-    $('report-state').textContent = 'Не удалось загрузить оценку. Скачайте отчёт из архива.';
+    $('report-state').textContent = 'Не удалось загрузить оценку. Скачайте XLSX-отчёт из архива.';
   } finally { if (archivedReportLoading === id) archivedReportLoading = ''; }
 };
-function showArchiveReportWarnings(value) {
-  const report = value.report;
-  $('report-counts').textContent = `${report.finishedEarly ? 'Интервью завершено досрочно' : 'Интервью завершено'} · отвечено на ${report.answeredQuestions ?? '—'} из ${report.plannedQuestions ?? '—'} вопросов.`;
-  const warnings = [];
-  if (value.transcriptSource === 'vosk_fallback') warnings.push('Итоговая оценка построена по резервной транскрипции Vosk.');
-  if (value.transcriptSource === 'mixed') warnings.push('В итоговой транскрипции есть резервные или нераспознанные участки.');
-  if (value.scoringIncomplete) warnings.push('Оценка FRIDA неполная; использованы резервные правила.');
-  if (value.transcriptIncomplete) warnings.push('В транскрипции есть спорные участки; проверьте результат.');
-  if (value.referencesMissing) warnings.push('Нет эталонов для части уточнений.');
-  if (warnings.length) $('report-counts').textContent += ' ' + warnings.join(' ');
+function reportIsIncomplete(value) {
+  return value.transcriptSource === 'vosk_fallback' || value.transcriptSource === 'mixed'
+    || value.scoringIncomplete || value.transcriptIncomplete || value.referencesMissing;
 }
 function questionKey(q) { return [q.number, q.followUpNumber, q.text].join('|'); }
-function renderTranscript(integration) {
+function renderTranscript(integration, phase) {
   const rows = integration.timeline_words || [];
   const target = $('transcript'); target.replaceChildren();
   if (!rows.length) {
@@ -165,53 +159,39 @@ function renderTranscript(integration) {
     if (line) target.append(line);
   }
   const partials = integration.channel_partials;
-  const partialText = partials?.system ? `Кандидат/система · ${partials.system}` : '';
+  const partialText = partials?.system ? `Не определено · ${partials.system}` : '';
   $('partial').textContent = partialText ? `${partialText} (предварительно)` : integration.mixed_partial
-    ? `${integration.current_role || 'Не определено'} · ${integration.mixed_partial} (предварительно)`
-    : 'Промежуточный текст Vosk появится во время речи.';
+    ? `${phase === 'degraded' ? 'Не определено' : integration.current_role || 'Не определено'} · ${integration.mixed_partial} (предварительно)`
+    : 'Промежуточный текст появится во время речи.';
 }
 function render(status) {
   const phase = status.phase || 'idle', integration = status.integration || {};
   $('phase').textContent = ({idle:'Ожидание', enrolling:'Запись эталона · звук компьютера', preparing:'Создаём эталон',
-    retry:'Повторите эталон', live:'Интервью · анализ идёт',
-    degraded:'Интервью · live-диаризация остановлена', stopping:'Завершаем анализ',
-    finished:'Интервью завершено', error:'Ошибка обработки'})[phase] || phase;
+    retry:'Повторите запись эталона', live:'Интервью идёт',
+    degraded:'Интервью идёт', stopping:'Завершаем интервью',
+    finished:'Интервью завершено', error:'Не удалось завершить интервью'})[phase] || 'Подготовка интервью';
   $('light').classList.toggle('active', phase === 'enrolling' || phase === 'live' || phase === 'degraded');
-  $('role').textContent = phase === 'degraded' ? 'Live-роли временно недоступны'
+  $('role').textContent = phase === 'degraded' ? 'Не определено'
     : phase === 'live' || phase === 'stopping' ? integration.current_role || status.role || 'Ожидаем речь' : '—';
   $('audio-time').textContent = `${(status.audio_seconds || 0).toFixed(1).replace('.', ',')} с`;
-  $('queue').textContent = `${status.queue_depth_chunks || 0} кадров`;
-  if (status.output_dir) $('output').textContent = status.output_dir;
-  if (status.error) showError(status.error);
-  if (integration.bridge_error) showError(integration.bridge_error);
-  if (integration.candidate_warning) showError(integration.candidate_warning);
+  if (phase === 'degraded') showNotice('Не удалось определить говорящего. Запись продолжается, но в оценку могут попасть реплики других участников.', 'role');
+  else if (noticeSource === 'role') clearError();
+  if (phase === 'retry') showNotice('Не удалось записать голос. Проверьте системный звук и повторите запись.', 'retry');
+  else if (noticeSource === 'retry' && phase === 'live') clearError();
+  if (phase === 'error' && !noticeSource) showNotice('Обработка не завершилась. Проверьте доступные материалы в архиве.', 'result');
   window.transcriptView?.update(phase, integration.transcripts, integration.transcript_error, status.session_id, integration.transcript_progress);
   window.archiveView?.update(status.session_id);
-  renderTranscript(integration);
+  renderTranscript(integration, phase);
   const archiveValue = archivedReportSession === status.session_id ? archivedReport : null;
+  const reportIncomplete = archiveValue ? reportIsIncomplete(archiveValue) : Boolean(
+    ['vosk_fallback', 'mixed'].includes(integration.report_transcript_source)
+    || integration.report_scoring_incomplete || integration.report_transcript_incomplete || integration.report_references_missing);
   renderFinalReport(archiveValue?.report || integration.report,
-    archiveValue ? {url:'/api/interviews/' + encodeURIComponent(status.session_id) + '/artifacts/report_xlsx'} : integration.excel, phase);
+    archiveValue ? {url:'/api/interviews/' + encodeURIComponent(status.session_id) + '/artifacts/report_xlsx'} : integration.excel, phase, reportIncomplete);
   if (!archiveValue && !integration.report && legacyReportSession === status.session_id) {
     $('final-report').hidden = false;
     $('report-state').textContent = 'Отчёт готов и доступен для скачивания в архиве.';
   }
-  // При каждом обновлении состояния заново собираем строку, чтобы предупреждения не накапливались.
-  if (integration.report) {
-    const report = integration.report;
-    $('report-counts').textContent = `${report.finishedEarly ? 'Интервью завершено досрочно' : 'Интервью завершено'} · отвечено на ${report.answeredQuestions ?? '—'} из ${report.plannedQuestions ?? '—'} вопросов.`;
-  }
-  if (integration.report && integration.report_transcript_source === 'vosk_fallback')
-    $('report-counts').textContent += ' Итоговая оценка построена по резервной транскрипции Vosk.';
-  if (integration.report && integration.report_transcript_source === 'mixed')
-    $('report-counts').textContent += ' В итоговой транскрипции есть резервные участки Vosk или нераспознанные фрагменты.';
-  if (integration.report && integration.report_scoring_incomplete)
-    $('report-counts').textContent += ' Оценка FRIDA неполная; использованы резервные правила.';
-  if (integration.report && integration.report_transcript_incomplete)
-    $('report-counts').textContent += ' В транскрипции есть спорные или нераспознанные участки; проверьте результат.';
-  if (integration.report && integration.report_references_missing)
-    $('report-counts').textContent += ' Нет эталонов для части уточнений; их отдельная оценка недоступна.';
-  if (archiveValue) showArchiveReportWarnings(archiveValue);
-
   const question = integration.question;
   if (question) {
     activeQuestion = question;
@@ -224,7 +204,6 @@ function render(status) {
       clearTimeout(questionTimer);
       $('question').textContent = question.text || '—';
       $('question-meta').textContent = `Вопрос ${question.number || ''} · ${question.level || ''} · ${question.topic || ''}`;
-      log(`Поступил вопрос ${question.number || ''}${question.followUp ? ' (уточнение)' : ''}`);
     }
     const ttsOn = $('tts-enabled').checked && 'speechSynthesis' in window;
     $('asked').hidden = ttsOn && !ttsManualRequired;
@@ -238,11 +217,11 @@ function render(status) {
       $('tts-state').textContent = 'Проверяем окончание ответа кандидата.';
     } else if (integration.decision_retracted) {
       clearTimeout(questionTimer); scheduledQuestionKey = key;
-      $('tts-state').textContent = 'Кандидат продолжил ответ: прежний вопрос остаётся активным, TTS ждёт нового решения.';
+      $('tts-state').textContent = 'Кандидат продолжил ответ: прежний вопрос остаётся активным.';
       $('asked').disabled = true; $('skip').disabled = true;
     } else {
     if (waitMs > 0 && mode === 'live') {
-      $('tts-state').textContent = `Ждём окно отмены ответа: ${(waitMs / 1000).toFixed(1)} с.`;
+      $('tts-state').textContent = 'Проверяем, не продолжается ли ответ кандидата.';
       $('asked').disabled = true;
       if (scheduledQuestionKey !== key) {
         scheduledQuestionKey = key;
@@ -264,43 +243,40 @@ function render(status) {
 
   const preview = integration.preview;
   if (preview) {
-    const previewKey = [preview.recognized, preview.coveragePercent, preview.reason, preview.suggestedFollowUp].join('|');
-    $('preview').textContent = `Предварительно · ${actionText(preview.action)} · ${preview.engine === 'frida' ? 'оценка FRIDA' : 'покрытие'} ${preview.coveragePercent}%${preview.engine === 'frida' && preview.lexicalCoveragePercent != null ? ` · совпадение с эталоном ${preview.lexicalCoveragePercent}%` : ''} · ${preview.answerWords} слов · ${preview.reason || ''}`
+    const previewKey = [preview.recognized, preview.action, preview.coveragePercent, preview.suggestedFollowUp].join('|');
+    $('preview').textContent = `Предварительно · ${actionText(preview.action)} · ${preview.engine === 'frida' ? 'оценка ответа' : 'покрытие ответа'} ${preview.coveragePercent}%${preview.engine === 'frida' && preview.lexicalCoveragePercent != null ? ` · совпадение с эталоном ${preview.lexicalCoveragePercent}%` : ''} · ${preview.answerWords} слов`
       + (preview.suggestedFollowUp ? ` · Уточнить: ${preview.suggestedFollowUp}` : '')
-      + (preview.end_to_preview_ms != null ? ` · ${preview.end_to_preview_ms} мс` : '');
-    if (previewKey !== lastPreviewKey) { lastPreviewKey = previewKey; log(`Предварительная подсказка: ${actionText(preview.action)}, ${preview.coveragePercent}%`); }
+      ;
+    if (previewKey !== lastPreviewKey) lastPreviewKey = previewKey;
     if (preview.event_id && preview.event_id !== lastPreviewId) {
       lastPreviewId = preview.event_id;
       request('/api/ui/seen', new Uint8Array(), {'X-Event-Id':String(preview.event_id)})
-        .catch(error => showError(error.message));
+        .catch(() => {});
     }
   } else if (lastPreviewKey) {
-    $('preview').textContent = 'Предварительная подсказка отменена: роль кандидата больше не подтверждается.';
-    lastPreviewKey = ''; log('Предварительная подсказка отменена');
+    $('preview').textContent = 'Предварительная подсказка отменена: говорящий не определён.';
+    lastPreviewKey = '';
   }
   if (integration.decision) {
-    const d = integration.decision, t = d.timing || {};
-    $('decision').textContent = `${actionText(d.action)} · ${d.reason || ''} · ${d.engine === 'frida' ? 'оценка FRIDA' : 'покрытие'} ${d.coveragePercent ?? '—'}%${d.engine === 'frida' && d.lexicalCoveragePercent != null ? ` · совпадение с эталоном ${d.lexicalCoveragePercent}%` : ''} · ${d.answerWords ?? '—'} слов · решение ${t.serverMs ?? '—'} мс внутри STT-сервиса`
-      + (d.end_to_decision_ms != null ? ` · от конца речи ${d.end_to_decision_ms} мс` : '');
+    const d = integration.decision;
+    $('decision').textContent = `${actionText(d.action)} · ${d.engine === 'frida' ? 'оценка ответа' : 'покрытие ответа'} ${d.coveragePercent ?? '—'}%${d.engine === 'frida' && d.lexicalCoveragePercent != null ? ` · совпадение с эталоном ${d.lexicalCoveragePercent}%` : ''} · ${d.answerWords ?? '—'} слов`;
     if (d.event_id && d.event_id !== lastDecision) {
       lastDecision = d.event_id;
-      log(`Итоговое решение аналитики: ${actionText(d.action)}, покрытие ${d.coveragePercent}%`);
       request('/api/ui/seen', new Uint8Array(), {'X-Event-Id': String(d.event_id)})
-        .catch(error => showError(error.message));
+        .catch(() => {});
     }
   } else if (lastDecision) {
     lastDecision = '';
     $('decision').textContent = 'Решение отменено: кандидат продолжил ответ; текущий вопрос сохранён.';
-    log('Решение отменено, интервью продолжено');
   }
 
   if (phase === 'retry') {
     enroll.disabled = false; enroll.textContent = 'Повторить запись голоса'; finish.disabled = true;
   } else if (phase === 'live' || phase === 'degraded') {
     enroll.disabled = true; finish.disabled = false;
-    $('hint').textContent = phase === 'degraded'
-      ? 'Диаризация перегружена. Запись продолжается; для оценки используется системный звук, который может содержать другие голоса.'
-      : 'Эталон записан из звука компьютера; для live-анализа используется системный звук, оба канала записываются для итоговой транскрипции.';
+    if (phase === 'live' && noticeSource === 'role') clearError();
+    if (phase === 'live' && !noticeSource)
+      $('hint').textContent = 'Эталон записан из звука компьютера; оба источника записываются для итоговой транскрипции.';
   } else if (phase === 'finished' || phase === 'error') {
     enroll.disabled = false; enroll.textContent = 'Новое интервью'; finish.disabled = true;
   }
@@ -323,7 +299,6 @@ function speakQuestion(question, key) {
   if (selected) { utterance.voice = selected; utterance.lang = selected.lang; }
   else utterance.lang = 'ru-RU';
   utterance.rate = Number($('rate').value);
-  const voiceLabel = selected?.name || 'голос браузера по умолчанию';
   let done = false;
   const after = async () => {
     if (done || generation !== ttsGeneration || currentQuestionKey !== key || mode !== 'live') return;
@@ -332,10 +307,10 @@ function speakQuestion(question, key) {
       await request('/api/question/asked', new Uint8Array());
       if (generation !== ttsGeneration || currentQuestionKey !== key || mode !== 'live') return;
       ttsInProgress = false; questionReady = true; $('tts-state').textContent = 'Вопрос озвучен · можно отвечать';
-      log('TTS завершён, поток ответа открыт');
     } catch (error) {
       if (generation !== ttsGeneration || currentQuestionKey !== key || mode !== 'live') return;
-      ttsInProgress = false; showError(error.message); ttsManualRequired = true; $('asked').hidden = false; $('asked').disabled = false;
+      ttsInProgress = false; showNotice('Не удалось подтвердить вопрос. Отметьте его заданным вручную или повторите попытку.');
+      ttsManualRequired = true; $('asked').hidden = false; $('asked').disabled = false;
     }
   };
   const manualRecovery = () => {
@@ -346,13 +321,12 @@ function speakQuestion(question, key) {
     $('tts-state').textContent = 'Не удалось завершить озвучку. Задайте вопрос и подтвердите вручную.';
     $('asked').hidden = false; $('asked').disabled = false; $('skip').disabled = false;
   };
-  utterance.onstart = () => { recordTts('start', question.text, selected); log(`TTS начал вопрос ${question.number || ''} · ${voiceLabel}`); };
+  utterance.onstart = () => recordTts('start', question.text, selected);
   utterance.onend = () => { recordTts('finish', question.text, selected); after(); };
   utterance.onerror = () => { if (generation !== ttsGeneration) return; recordTts('error', question.text, selected); manualRecovery(); };
   speechSynthesis.cancel(); speechSynthesis.speak(utterance);
   ttsWatchdog = setTimeout(manualRecovery, Math.max(30000, (question.spoken || question.text).length * 250));
-  $('tts-state').textContent = `Озвучиваю голосом «${voiceLabel}». Уточнения сохраняют голос основного вопроса.`;
-  log(`TTS озвучивает вопрос ${question.number || ''} голосом «${voiceLabel}»`);
+  $('tts-state').textContent = 'Озвучиваю вопрос. Уточнения сохраняют голос основного вопроса.';
 }
 function voiceId(voice) { return voice.voiceURI || `${voice.name}|${voice.lang || ''}`; }
 function russianVoices() { return voices.filter(voice => /^ru(?:-|$)/i.test(voice.lang || '')); }
@@ -434,14 +408,15 @@ async function sourceLost(reason) {
   if (closing || mode === 'done' || mode === 'idle') return;
   closing = true;
   clearTimeout(enrollmentTimer); enrollmentTimer = undefined;
-  showError(({system_audio_lost:'Демонстрация экрана или системный звук прервались.',
-    microphone_lost:'Микрофон отключился.', capture_error:'Обработка звука в браузере остановилась.'})[reason]
-    + ' Сохраняем обработанную часть интервью.');
+  const message = ({system_audio_lost:'Демонстрация экрана или системный звук прервались. Сохраняем уже записанную часть интервью.',
+    microphone_lost:'Микрофон отключился. Сохраняем уже записанную часть интервью.',
+    capture_error:'Обработка звука остановилась. Сохраняем уже записанную часть интервью.'})[reason];
+  showNotice(message || 'Звук прервался. Сохраняем уже записанную часть интервью.');
   try {
     if (mode === 'enroll' || mode === 'live') await stopAudio();
-    mode = 'stopping'; try { await pending; } catch (error) { showError(error.message); }
+    mode = 'stopping'; try { await pending; } catch (_) {}
     if (sessionId) render(await request('/api/finish', new Uint8Array(), {'X-Stop-Reason': reason}));
-  } catch (error) { showError(error.message); }
+  } catch (_) { showError(); }
   finally { mode = 'done'; releaseAudio(); enroll.disabled = false; closing = false; }
 }
 async function prepareAudio() {
@@ -457,8 +432,6 @@ async function prepareAudio() {
   const microphone = stream.getAudioTracks()[0];
   if (!microphone || microphone.readyState !== 'live') throw new Error('Не удалось получить звук микрофона.');
   const echoCancellation = microphone.getSettings?.().echoCancellation;
-  if (echoCancellation === false || echoCancellation == null)
-    log('Браузер не подтвердил эхоподавление микрофона. При заметном эхо используйте наушники.');
   try { context = new AudioContext({sampleRate:AUDIO_SAMPLE_RATE}); }
   catch (_) { throw new Error('Браузер не смог создать аудиоконтекст с частотой 16 кГц.'); }
   // Оба входа приводятся браузером к частоте контекста до обработки в Worklet.
@@ -474,22 +447,21 @@ async function prepareAudio() {
     const path = mode === 'enroll' ? '/api/enrollment/audio' : '/api/audio/channels';
     const number = sequence++;
     pending = pending.then(() => request(path, event.data.buffer, {'X-Sequence':String(number)}));
-    pending.catch(error => { showError(error.message); if (mode === 'live') sourceLost('capture_error'); });
+    pending.catch(() => { if (mode === 'live') sourceLost('capture_error'); else showError(); });
   };
   worklet.onprocessorerror = () => {
     // Ошибившийся Worklet больше не ответит на stop; не оставляем завершение интервью в ожидании.
     workletFailed = true;
     stopResolver?.(); stopResolver = undefined;
-    if (closing) showError('Обработка звука в браузере остановилась. Сохраняем обработанную часть интервью.');
+    if (closing) showNotice('Обработка звука остановилась. Сохраняем уже записанную часть интервью.');
     else return sourceLost('capture_error');
   };
   video.onended = systemAudio.onended = () => sourceLost('system_audio_lost');
   microphone.onended = () => {
     if (closing || mode === 'idle' || mode === 'done') return;
     // Прекращённая дорожка даёт тишину; системный канал продолжает записываться.
-    showError('Микрофон отключился. Речь кандидата продолжает обрабатываться, но речь интервьюера не записывается.');
-    log('Микрофон отключился; системный звук остаётся активным.');
-    request('/api/audio/microphone-lost', new Uint8Array()).catch(error => showError(error.message));
+    showNotice('Микрофон отключился. Завершите интервью и повторите запись с подключённым микрофоном.');
+    request('/api/audio/microphone-lost', new Uint8Array()).catch(() => {});
   };
   await context.resume();
   if (!systemAudioAvailable()) throw new Error('Демонстрация экрана или системный звук прервались до начала.');
@@ -502,7 +474,6 @@ async function startEnrollment() {
   finishRequested = false; lastReportSignature = '';
   $('final-report').hidden = true; $('report-body').hidden = true;
   $('report-state').textContent = 'Итоговая оценка появится после завершения интервью.';
-  $('log').replaceChildren(); eventLines = [];
   $('question').textContent = 'Появится после записи эталона'; $('preview').textContent = 'Предварительной подсказки пока нет';
   $('decision').textContent = 'Ожидаем ответ кандидата';
   try {
@@ -517,8 +488,11 @@ async function startEnrollment() {
     enroll.disabled = false; enroll.textContent = 'Остановить запись эталона';
     $('hint').textContent = 'Попросите кандидата говорить около 10 секунд. Его голос должен быть слышен из компьютера.';
     enrollmentTimer = setTimeout(() => { if (mode === 'enroll') finishEnrollment(); }, ENROLLMENT_DURATION_MS);
-    render(status); log('Началась десятисекундная запись эталона из звука компьютера');
-  } catch (error) { showError(error.message); releaseAudio(); mode = 'idle'; enroll.disabled = false; }
+    render(status);
+  } catch (error) {
+    showNotice('Не удалось начать запись. Разрешите микрофон и демонстрацию экрана со звуком, затем попробуйте ещё раз.');
+    releaseAudio(); mode = 'idle'; enroll.disabled = false;
+  }
 }
 async function finishEnrollment() {
   if (mode !== 'enroll' || enrollmentFinishing) return;
@@ -533,10 +507,10 @@ async function finishEnrollment() {
     if (status.phase !== 'live') throw new Error(status.error || 'Не удалось начать анализ.');
     pending = Promise.resolve(); sequence = 0; mode = 'live'; startTime = performance.now(); worklet.port.postMessage('live');
     render(status);
-    $('hint').textContent = 'Эталон готов. TTS задаст первый вопрос, затем автоматически откроется анализ ответа.';
-    enroll.disabled = true; finish.disabled = false; log('Эталон принят, оба источника передаются в STT раздельно');
+    $('hint').textContent = 'Эталон готов. Первый вопрос прозвучит автоматически.';
+    enroll.disabled = true; finish.disabled = false;
   } catch (error) {
-    showError(error.message);
+    showNotice('Не удалось подготовить запись. Проверьте подключение и повторите интервью.');
     if (sessionId) try { await request('/api/finish', new Uint8Array(), {'X-Stop-Reason':'capture_error'}); } catch (_) {}
     releaseAudio(); mode = 'done'; enroll.disabled = false;
   } finally { enrollmentFinishing = false; }
@@ -546,7 +520,10 @@ async function finishInterview() {
   closing = true; finishRequested = true; finish.disabled = true;
   renderFinalReport(null, 'stopping');
   try { await stopAudio(); mode = 'stopping'; await pending; render(await request('/api/finish', new Uint8Array(), {'X-Stop-Reason':'requested'})); }
-  catch (error) { showError(error.message); }
+  catch (error) {
+    showError();
+    $('report-state').textContent = 'Не удалось завершить интервью. Проверьте доступные материалы в архиве.';
+  }
   finally { releaseAudio(); closing = false; mode = 'done'; }
 }
 enroll.onclick = () => {
@@ -556,13 +533,13 @@ enroll.onclick = () => {
 finish.onclick = finishInterview;
 $('asked').onclick = async () => {
   $('asked').disabled = true;
-  try { await request('/api/question/asked', new Uint8Array()); questionReady = true; $('tts-state').textContent='Вопрос задан · можно отвечать'; log('Интервьюер отметил вопрос заданным'); }
-  catch (error) { showError(error.message); $('asked').disabled = false; }
+  try { await request('/api/question/asked', new Uint8Array()); clearError(); questionReady = true; $('tts-state').textContent='Вопрос задан · можно отвечать'; }
+  catch (error) { showError(); $('asked').disabled = false; }
 };
 $('skip').onclick = async () => {
   $('skip').disabled = true;
-  try { await request('/api/question/skip', new Uint8Array()); log('Вопрос пропущен'); }
-  catch (error) { showError(error.message); $('skip').disabled = false; }
+  try { await request('/api/question/skip', new Uint8Array()); clearError(); }
+  catch (error) { showError(); $('skip').disabled = false; }
 };
 setInterval(async () => {
   if (mode === 'enroll' && enrollmentStartedAt) {
@@ -577,6 +554,6 @@ setInterval(async () => {
       if (status.phase === 'finished' || status.phase === 'error') mode='done';
       if (status.phase === 'retry') mode='retry';
     }
-  } catch (error) { showError(error.message); }
+  } catch (error) { /* Ошибка опроса не останавливает захват; следующий опрос обновит состояние. */ }
   finally { polling = false; }
 }, 250);

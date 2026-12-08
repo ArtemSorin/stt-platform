@@ -1,7 +1,9 @@
 const $ = id => document.getElementById(id);
-let stream, context, source, worklet, sessionId;
+let stream, context, source, worklet;
+let sessionId = new URLSearchParams(location.search).get('session') || undefined;
 let mode = 'idle', captureEnabled = false, sequence = 0, pending = Promise.resolve();
 let polling = false, questionKey = '', scheduledQuestion = '', questionTimer, finishRequested = false, stopResolver;
+let archiveReportSession = '', archiveReportLoading = '';
 // Позднее событие старой озвучки не должно открывать новую попытку ответа.
 let ttsGeneration = 0, ttsWatchdog;
 
@@ -12,13 +14,90 @@ async function request(path, body, headers = {}) {
   if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
   return data;
 }
-function showError(message) { $('error').textContent = String(message).replace(/whisper/gi, 'итоговое распознавание'); $('error').classList.remove('hidden'); }
-function log(message) {
-  const row = document.createElement('div');
-  row.textContent = `${new Date().toLocaleTimeString()} · ${message}`;
-  $('log').prepend(row);
-  while ($('log').children.length > 30) $('log').lastElementChild.remove();
+function showNotice(message = 'Не удалось выполнить действие. Проверьте подключение и попробуйте ещё раз.') {
+  $('error').textContent = message;
+  $('error').classList.remove('hidden');
 }
+function clearNotice() { $('error').textContent = ''; $('error').classList.add('hidden'); }
+function actionText(action) {
+  return ({ASK_FOLLOW_UP:'Нужно уточнение', NEXT_QUESTION:'Ответ достаточный · следующий вопрос',
+    FINISH:'Вопросы завершены'})[action] || 'Решение принято';
+}
+function scoreText(value) {
+  if (value == null || value === '') return '—';
+  const number = Number(value);
+  return Number.isFinite(number) ? number.toLocaleString('ru-RU', {maximumFractionDigits:2}) : String(value);
+}
+function renderReport(report, excel, integration) {
+  const panel = $('report');
+  panel.replaceChildren();
+
+  const total = document.createElement('div'); total.className = 'report-overall';
+  const score = document.createElement('strong'); score.textContent = `${scoreText(report.total ?? report.totalText)} / 10`;
+  const verdict = document.createElement('span'); verdict.textContent = report.verdict || 'Оценка завершена';
+  total.append(score, verdict); panel.append(total);
+
+  const summary = document.createElement('p'); summary.className = 'hint';
+  summary.textContent = `${report.finishedEarly ? 'Интервью завершено досрочно' : 'Интервью завершено'} · отвечено на ${report.answeredQuestions ?? '—'} из ${report.plannedQuestions ?? '—'} вопросов.`;
+  if (integration.report_transcript_source === 'vosk_fallback' || integration.report_transcript_source === 'mixed'
+      || integration.report_scoring_incomplete || integration.report_transcript_incomplete || integration.report_references_missing)
+    summary.textContent += ' Часть результата может быть неполной; проверьте транскрипцию.';
+  panel.append(summary);
+
+  const scores = document.createElement('div'); scores.className = 'report-scores';
+  for (const [label, key] of [['Полнота','completeness'], ['Техническая точность','technical'],
+    ['Терминология','terminology'], ['Скорость','speed']]) {
+    const item = document.createElement('div'); item.className = 'report-score';
+    const name = document.createElement('span'); name.textContent = label;
+    const value = document.createElement('strong'); value.textContent = `${scoreText(report[key])} / 10`;
+    item.append(name, value); scores.append(item);
+  }
+  panel.append(scores);
+
+  const heading = document.createElement('h2'); heading.className = 'report-heading'; heading.textContent = 'По вопросам';
+  panel.append(heading);
+  const questionList = document.createElement('div'); questionList.className = 'report-questions';
+  for (const [index, question] of (Array.isArray(report.questions) ? report.questions : []).entries()) {
+    const item = document.createElement('article'); item.className = 'report-question';
+    const title = document.createElement('strong'); title.textContent = `Вопрос ${question.number ?? index + 1} · ${question.topic || question.level || 'Интервью'}`;
+    const text = document.createElement('p'); text.textContent = question.question || '';
+    const details = document.createElement('p');
+    details.textContent = `Покрытие ${question.coveragePercent ?? '—'}% · попыток: ${question.attempts ?? '—'} · полнота ${scoreText(question.completeness)} · техническая точность ${scoreText(question.technical)}`;
+    item.append(title, text, details);
+    if (Array.isArray(question.missing) && question.missing.length) {
+      const missing = document.createElement('p'); missing.textContent = `Не прозвучало: ${question.missing.join(', ')}`;
+      item.append(missing);
+    }
+    questionList.append(item);
+  }
+  panel.append(questionList);
+  if (excel?.url) {
+    const link = document.createElement('a'); link.href = excel.url; link.textContent = 'Скачать XLSX-отчёт';
+    panel.append(link);
+  }
+  panel.classList.remove('hidden');
+}
+window.onArchiveResult = async (id, data) => {
+  if (!sessionId || id !== sessionId || data.reportStatus !== 'ready'
+      || !Array.isArray(data.artifacts) || !data.artifacts.includes('report_json')
+      || archiveReportSession === id || archiveReportLoading === id) return;
+  archiveReportLoading = id;
+  try {
+    const response = await fetch('/api/interviews/' + encodeURIComponent(id) + '/artifacts/report_json');
+    if (!response.ok) throw new Error('report unavailable');
+    const value = await response.json();
+    if (sessionId !== id || !value.report) return;
+    archiveReportSession = id;
+    renderReport(value.report, {url:'/api/interviews/' + encodeURIComponent(id) + '/artifacts/report_xlsx'}, {
+      report_transcript_source:value.transcriptSource,
+      report_scoring_incomplete:value.scoringIncomplete,
+      report_transcript_incomplete:value.transcriptIncomplete,
+      report_references_missing:value.referencesMissing
+    });
+  } catch (_) {
+    if (sessionId === id) showNotice('Не удалось загрузить итоговую оценку. Скачайте XLSX-отчёт из архива.');
+  } finally { if (archiveReportLoading === id) archiveReportLoading = ''; }
+};
 function questionId(question) { return `${question.number}|${question.followUpNumber}|${question.text}`; }
 function cleanup() {
   ++ttsGeneration; clearTimeout(ttsWatchdog);
@@ -32,8 +111,10 @@ function cleanup() {
 }
 async function start() {
   questionKey = ''; scheduledQuestion = ''; clearTimeout(questionTimer);
+  sessionId = undefined; archiveReportSession = ''; archiveReportLoading = '';
+  $('report').replaceChildren(); $('report').classList.add('hidden');
   $('start').disabled = true;
-  $('error').classList.add('hidden'); $('log').replaceChildren();
+  clearNotice();
   try {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('Откройте страницу на localhost в Chrome или Edge.');
     stream = await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
@@ -47,7 +128,7 @@ async function start() {
       const number = sequence++;
       const candidateEnabled = captureEnabled;
       pending = pending.then(() => request('/api/audio', event.data, {'X-Sequence':String(number), 'X-Candidate-Enabled':String(candidateEnabled)}));
-      pending.catch(error => { showError(error.message); finish('capture_error'); });
+      pending.catch(() => { showNotice('Передача записи прервалась. Завершаем интервью и сохраняем обработанную часть.'); finish('capture_error'); });
     };
     const mute = context.createGain(); mute.gain.value = 0;
     source.connect(worklet).connect(mute).connect(context.destination);
@@ -58,10 +139,13 @@ async function start() {
     worklet.port.postMessage('start');
     $('setup').classList.add('hidden'); $('controls').classList.remove('hidden');
     $('interview').classList.remove('hidden'); $('finish').disabled = false;
-    stream.getAudioTracks()[0].onended = () => finish('microphone_lost');
-    log('Тест запущен: весь микрофонный звук считается речью кандидата.');
+    stream.getAudioTracks()[0].onended = () => {
+      showNotice('Микрофон отключился. Завершаем интервью; подключите его перед новым запуском.');
+      finish('microphone_lost');
+    };
   } catch (error) {
-    showError(error.message); cleanup(); mode = 'idle'; $('start').disabled = false;
+    showNotice('Не удалось начать тест. Разрешите доступ к микрофону и проверьте подключение.');
+    cleanup(); mode = 'idle'; $('start').disabled = false;
   }
 }
 async function askQuestion(question) {
@@ -81,19 +165,19 @@ async function askQuestion(question) {
   let completed = false;
   utterance.lang = 'ru-RU';
   utterance.onstart = () => request('/api/tts/event', JSON.stringify({event:'start',question:question.text}),
-    {'Content-Type':'application/json'}).catch(error => showError(error.message));
+    {'Content-Type':'application/json'}).catch(() => {});
   const ready = async event => {
     if (completed || generation !== ttsGeneration || expectedKey !== questionKey || mode !== 'live') return;
     completed = true; clearTimeout(ttsWatchdog);
     request('/api/tts/event', JSON.stringify({event,question:question.text}), {'Content-Type':'application/json'})
-      .catch(error => showError(error.message));
+      .catch(() => {});
     try {
       await pending;
       await request('/api/question/asked', new Uint8Array());
       captureEnabled = true; $('status').textContent = 'Слушаю ответ'; $('skip').disabled = false;
-      log('Вопрос задан, начался приём ответа.');
     } catch (error) {
-      showError(error.message); $('asked').classList.remove('hidden'); $('asked').disabled = false;
+      showNotice('Не удалось подтвердить вопрос. Повторите действие или подтвердите его вручную.');
+      $('asked').classList.remove('hidden'); $('asked').disabled = false;
     }
   };
   const manualRecovery = () => {
@@ -112,17 +196,22 @@ function render(state) {
   const phase = state.phase || 'idle', integration = state.integration || {};
   window.transcriptView?.update(phase, integration.transcripts, integration.transcript_error, state.session_id, integration.transcript_progress);
   window.archiveView?.update(state.session_id);
-  $('status').textContent = ({live:'Интервью идёт · без диаризации',stopping:'Формируется отчёт',finished:'Интервью завершено',error:'Ошибка обработки'})[phase] || phase;
-  if (state.error || integration.bridge_error) showError(state.error || integration.bridge_error);
+  $('status').textContent = ({live:'Интервью идёт',stopping:'Формируем отчёт',finished:'Интервью завершено',error:'Не удалось завершить интервью'})[phase] || 'Подготовка интервью';
+  if (phase === 'error') showNotice('Не удалось завершить обработку. Проверьте доступные материалы в архиве.');
   $('partial').textContent = integration.mixed_partial || 'Ожидание речи';
   $('preview').textContent = integration.preview
-    ? `${integration.preview.action || 'Подсказка'} · ${integration.preview.reason || ''} · покрытие ${integration.preview.coveragePercent ?? '—'}%`
+    ? `${actionText(integration.preview.action)} · покрытие ответа ${integration.preview.coveragePercent ?? '—'}%`
     : 'Пока нет предварительной подсказки';
   $('decision').textContent = integration.decision
-    ? `${integration.decision.action || 'Решение'} · ${integration.decision.reason || ''} · ${integration.decision.recognized || ''}`
+    ? `${actionText(integration.decision.action)} · ${integration.decision.recognized || ''}`
     : integration.decision_retracted ? 'Решение отменено: ответ продолжается.' : 'Ожидание ответа';
+  const transcriptState = String(integration.whisper_state || '');
   $('whisper-state').textContent = integration.refined?.text
-    ? `Уточнённый текст: ${integration.refined.text}` : `Состояние: ${String(integration.whisper_state || 'ожидание').replace(/whisper/gi, 'итоговое распознавание')}`;
+    ? `Текст транскрипции: ${integration.refined.text}`
+    : transcriptState === 'обработка' ? 'Создаём полную транскрипцию'
+      : transcriptState === 'готов' || transcriptState === 'получен' ? 'Полная транскрипция готова'
+        : transcriptState.startsWith('ошибка') ? 'Не удалось подготовить полную транскрипцию. Доступные материалы можно открыть в архиве.'
+          : transcriptState === 'выключен' ? 'Создание полной транскрипции отключено' : 'Ожидание полной транскрипции';
   const question = integration.question;
   if (question) {
     const key = questionId(question);
@@ -130,7 +219,6 @@ function render(state) {
     $('question').textContent = question.text || '';
     if (key !== questionKey) {
       questionKey = key; scheduledQuestion = ''; clearTimeout(questionTimer);
-      log(`Поступил вопрос ${question.number || ''}.`);
     }
     const wait = integration.question_wait_ms || 0;
     if (integration.question_pending) {
@@ -140,7 +228,7 @@ function render(state) {
       clearTimeout(questionTimer); scheduledQuestion = key; captureEnabled = true;
       $('status').textContent = 'Ответ продолжается; решение отменено.';
     } else if (wait > 0 && scheduledQuestion !== key) {
-      $('status').textContent = `Ожидание окна отмены: ${(wait / 1000).toFixed(1)} с`;
+      $('status').textContent = 'Проверяем, не продолжается ли ответ кандидата.';
       scheduledQuestion = key;
       questionTimer = setTimeout(() => { scheduledQuestion = ''; askQuestion(question); }, wait + 30);
     } else if (wait === 0 && scheduledQuestion !== key) askQuestion(question);
@@ -148,15 +236,7 @@ function render(state) {
   if (phase === 'finished' || phase === 'error') {
     cleanup(); mode = 'done'; $('finish').disabled = true; $('skip').disabled = true;
     if (integration.report) {
-      const panel = $('report');
-      panel.replaceChildren(document.createTextNode(`Отчёт интервью\n${JSON.stringify(integration.report, null, 2)}`));
-      if (integration.excel?.url) {
-        const link = document.createElement('a');
-        link.href = integration.excel.url;
-        link.textContent = `Скачать XLSX-отчёт${integration.excel.file ? ` · ${integration.excel.file}` : ''}`;
-        panel.append(document.createElement('br'), link);
-      }
-      panel.classList.remove('hidden');
+      renderReport(integration.report, integration.excel, integration);
     }
     $('start').disabled = false;
   }
@@ -167,7 +247,7 @@ async function poll() {
   try {
     const state = await request('/api/status');
     if (state.session_id === sessionId) render(state);
-  } catch (error) { showError(error.message); }
+  } catch (_) { $('status').textContent = 'Связь с интервью временно недоступна. Проверьте подключение.'; }
   finally { polling = false; }
 }
 async function finish(reason = 'requested') {
@@ -185,7 +265,7 @@ async function finish(reason = 'requested') {
     await request('/api/finish', new Uint8Array(), {'X-Stop-Reason':reason});
     cleanup(); mode = 'stopping';
   } catch (error) {
-    showError(error.message);
+    showNotice('Не удалось завершить запись. Проверьте подключение и доступные материалы в архиве.');
     try { await request('/api/finish', new Uint8Array(), {'X-Stop-Reason':'capture_error'}); } catch (_) {}
     cleanup(); mode = 'done'; $('start').disabled = false;
   }
@@ -195,12 +275,12 @@ $('finish').onclick = () => finish();
 $('asked').onclick = async () => {
   $('asked').disabled = true;
   try { await pending; await request('/api/question/asked', new Uint8Array()); captureEnabled = true;
-    $('asked').classList.add('hidden'); $('skip').disabled = false; $('status').textContent = 'Слушаю ответ'; }
-  catch (error) { showError(error.message); $('asked').disabled = false; }
+    clearNotice(); $('asked').classList.add('hidden'); $('skip').disabled = false; $('status').textContent = 'Слушаю ответ'; }
+  catch (error) { showNotice(); $('asked').disabled = false; }
 };
 $('skip').onclick = async () => {
   captureEnabled = false; $('skip').disabled = true;
-  try { await pending; await request('/api/question/skip', new Uint8Array()); log('Вопрос пропущен.'); }
-  catch (error) { showError(error.message); }
+  try { await pending; await request('/api/question/skip', new Uint8Array()); clearNotice(); }
+  catch (error) { showNotice(); }
 };
 setInterval(poll, 250);

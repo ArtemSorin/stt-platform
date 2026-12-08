@@ -17,20 +17,20 @@
   </header>
   <section class="hero">
     <div class="hero-main">
-      <p class="eyebrow" style="color:#c3d8c6">Analytics lab · simplified scenario</p>
+      <p class="eyebrow" style="color:#c3d8c6">Упрощённый сценарий интервью</p>
       <h1>Тест<br>аналитики</h1>
       <p class="lead">Проверка вопросов, подсказок и итоговой оценки без записи эталона и разделения собеседников.</p>
-      <div class="tags"><span class="tag"><b>MICROPHONE</b><i>INPUT</i></span><span class="tag"><b>FRIDA</b><i>JUDGEMENT</i></span><span class="tag"><b>WHISPER</b><i>TRANSCRIPT</i></span></div>
+      <div class="tags"><span class="tag"><b>МИКРОФОН</b><i>ВВОД</i></span><span class="tag"><b>ОТВЕТЫ</b><i>АНАЛИЗ</i></span><span class="tag"><b>ТЕКСТ</b><i>ИНТЕРВЬЮ</i></span></div>
     </div>
     <div class="hero-art" aria-hidden="true">
-      <span class="art-label">02 / Analytics mode</span>
+      <span class="art-label">02 / Анализ ответов</span>
       <div class="signal"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-      <div class="art-foot"><span>MIC INPUT</span><span>NO DIARIZATION</span></div>
+      <div class="art-foot"><span>МИКРОФОН · ЗАПИСЬ</span><span>ИНТЕРВЬЮ · АНАЛИЗ</span></div>
     </div>
   </section>
   <section class="panel">
     <h2>Настройка теста</h2>
-    <p class="intro">Упрощённый сценарий без записи эталона и диаризации. Весь звук микрофона во время ответа считается речью кандидата.</p>
+    <p class="intro">Упрощённый сценарий без предварительной записи голоса. Весь звук микрофона во время ответа считается речью кандидата.</p>
     <div class="bar" id="setup">
       <input id="candidate" maxlength="60" placeholder="Имя кандидата" aria-label="Имя кандидата">
       <label><input type="checkbox" id="tts" checked> озвучивать вопросы</label>
@@ -41,16 +41,15 @@
       <button id="asked" class="primary hidden">Вопрос задан, начать ответ</button>
       <button id="skip" class="secondary" disabled>Пропустить вопрос</button>
       <button id="finish" class="secondary" disabled>Завершить интервью</button>
-      <span id="status">Ожидание</span>
+      <span id="status" role="status" aria-live="polite">Ожидание</span>
     </div>
-    <div id="error" class="hidden" role="alert"></div>
+    <p id="error" class="hint hidden" role="status" aria-live="polite"></p>
     <section id="interview" class="hidden">
       <div class="card"><div id="question-meta" class="muted"></div><div id="question">Ожидание вопроса</div></div>
       <div class="card"><h3>01 · Распознанный ответ</h3><div id="partial">Ожидание речи</div></div>
       <div class="card lav"><h3>02 · Предварительная оценка</h3><div id="preview">Пока нет подсказок</div></div>
       <div class="card"><h3>03 · Решение аналитики</h3><div id="decision">Ожидание ответа</div></div>
       <div class="card"><h3>04 · Итоговая транскрипция</h3><div id="whisper-state">Не запущена</div></div>
-      <div class="card"><h3>05 · События</h3><div id="log"></div></div>
     </section>
     <section id="transcript-result" class="card" hidden aria-live="polite">
       <h3>Полная транскрипция</h3><p id="transcript-result-state"></p>
@@ -60,10 +59,9 @@
         <pre id="transcript-full"></pre>
       </div>
     </section>
-    <section id="report" class="card hidden"></section>
+    <section id="report" class="card hidden" aria-live="polite"></section>
     <section id="archive-result" class="card" hidden aria-live="polite">
       <h3>Архив интервью</h3>
-      <p class="hint">Версия банка: <span id="archive-version"></span>. Звонок: <span id="archive-call"></span>.</p>
       <p class="hint">Запись: <span id="archive-audio"></span>. Отчёт: <span id="archive-report"></span>.</p>
       <div class="buttons">
         <a id="archive-audio-link" class="button-link" hidden>Скачать запись</a>
@@ -72,7 +70,7 @@
         <a id="archive-link" class="button-link">Ссылка на интервью</a>
       </div>
     </section>
-    <p class="footnote">Тестовый режим предназначен для проверки аналитики. Он не проверяет качество разделения собеседников и не заменяет основной сценарий интервью.</p>
+    <p class="footnote">Эта страница предназначена для короткой проверки вопросов, подсказок и итоговой оценки.</p>
   </section>
 </main>
 <script src="/archive-view.js"></script>

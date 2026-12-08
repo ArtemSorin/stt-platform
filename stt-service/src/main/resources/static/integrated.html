@@ -18,15 +18,15 @@
   </header>
   <section class="hero">
     <div class="hero-main">
-      <p class="eyebrow" style="color:#c3d8c6">Локальная платформа · live speech intelligence</p>
+      <p class="eyebrow" style="color:#c3d8c6">Платформа для проведения собеседований</p>
       <h1>Интервью<br>в реальном времени</h1>
       <p class="lead">Распознавание речи, разделение ролей и аналитика ответов — в едином рабочем пространстве.</p>
-      <div class="tags"><span class="tag"><b>VOSK</b><i>LIVE STT</i></span><span class="tag"><b>NEMOTRON</b><i>DIARIZATION</i></span><span class="tag"><b>ANALYTICS</b><i>REPORT</i></span></div>
+      <div class="tags"><span class="tag"><b>РЕЧЬ</b><i>LIVE</i></span><span class="tag"><b>РОЛИ</b><i>ДИАЛОГ</i></span><span class="tag"><b>ОТВЕТЫ</b><i>АНАЛИЗ</i></span></div>
     </div>
     <div class="hero-art" aria-hidden="true">
-      <span class="art-label">01 / Audio intelligence</span>
+      <span class="art-label">01 / Интервью в реальном времени</span>
       <div class="signal"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-      <div class="art-foot"><span>16 KHZ · PCM16</span><span>LOCAL PROCESSING</span></div>
+      <div class="art-foot"><span>ДИАЛОГ · LIVE</span><span>ИНТЕРВЬЮ · АНАЛИЗ</span></div>
     </div>
   </section>
   <section class="panel">
@@ -41,7 +41,7 @@
         <button id="enroll" class="primary">Записать голос кандидата</button>
         <button id="finish" class="secondary" disabled>Завершить интервью</button>
       </div>
-      <p id="error" class="error" role="alert" hidden></p>
+      <p id="error" class="hint" role="status" aria-live="polite" hidden></p>
     </section>
     <div class="grid2">
       <div class="stack">
@@ -55,11 +55,11 @@
             <label>Скорость <input id="rate" type="range" min="0.7" max="1.3" step="0.05" value="1"><span id="rate-value">1,00</span></label>
           </div>
           <p id="voice-state" class="hint">Русские голоса будут чередоваться по основным вопросам; уточнения сохранят голос исходного вопроса.</p>
-          <p id="tts-state" class="hint">TTS включён: вопрос будет озвучен автоматически.</p>
+          <p id="tts-state" class="hint">Озвучка включена: вопрос прозвучит автоматически.</p>
           <div class="buttons"><button id="asked" class="primary" disabled hidden>Вопрос задан — слушать ответ</button><button id="skip" class="secondary" disabled>Пропустить вопрос</button></div>
         </section>
         <section class="card">
-          <h3>02 · Поток реплик · Vosk + Nemotron/CAM++</h3>
+          <h3>02 · Поток реплик</h3>
           <div id="transcript" class="transcript">—</div>
           <p id="partial" class="hint">Промежуточный текст появится здесь.</p>
           <p class="hint">Слова без надёжно подтверждённой роли сохраняются как «Не определено».</p>
@@ -91,19 +91,13 @@
         <pre id="transcript-full"></pre>
       </div>
     </section>
-    <section class="card">
-      <h3>05 · Журнал событий</h3><div id="log" class="log"></div>
-    </section>
     <div class="details">
-      <div><span>Время интервью</span><strong id="audio-time">0,0 с</strong></div>
-      <div><span>Очередь</span><strong id="queue">0 чанков</strong></div>
-      <div><span>Результаты</span><strong id="output">Появятся после записи эталона</strong></div>
+      <div><span>Длительность записи</span><strong id="audio-time">0,0 с</strong></div>
     </div>
-    <p class="footnote">Для микрофона запрашивается эхоподавление. Если при работе с колонками слышно эхо, уменьшите их громкость или используйте наушники. JSON-события выводятся в терминале IntelliJ и сохраняются в отдельной папке интервью.</p>
+    <p class="footnote">Для микрофона запрашивается эхоподавление. Если при работе с колонками слышно эхо, уменьшите их громкость или используйте наушники.</p>
   </section>
   <section id="archive-result" class="card" hidden aria-live="polite">
     <h3>Архив интервью</h3>
-    <p class="hint">Версия банка: <span id="archive-version"></span>. Звонок: <span id="archive-call"></span>.</p>
     <p class="hint">Запись: <span id="archive-audio"></span>. Отчёт: <span id="archive-report"></span>.</p>
     <div class="buttons">
       <a id="archive-audio-link" class="button-link" hidden>Скачать запись</a>

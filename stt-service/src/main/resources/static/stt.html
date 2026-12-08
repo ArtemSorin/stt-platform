@@ -11,8 +11,7 @@
     #level{height:100%;width:38%;border-radius:99px;background:linear-gradient(90deg,#4cd964,#b1f51c)}
     #box{margin-top:18px;min-height:230px;max-height:55vh;overflow:auto;padding:24px;border:1px solid var(--line);border-radius:22px;background:#fff;font-size:19px;line-height:1.75}
     #partial{color:#89918a;font-style:italic}
-    .status-card{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
-    .status-card #status{margin-left:auto}
+    #status[role="status"]{color:var(--muted);margin-left:auto;max-width:70%;text-align:right}
   </style>
 </head>
 <body>
@@ -27,22 +26,22 @@
   </header>
   <section class="hero">
     <div class="hero-main">
-      <p class="eyebrow" style="color:#c3d8c6">Speech-to-text · live transcription</p>
+      <p class="eyebrow" style="color:#c3d8c6">Распознавание речи в реальном времени</p>
       <h1>Речь<br>в текст</h1>
       <p class="lead">Мгновенная транскрипция голоса с микрофона. Говорите — текст появляется прямо в рабочей области.</p>
-      <div class="tags"><span class="tag"><b>VOSK</b><i>LIVE</i></span><span class="tag"><b>PCM 16</b><i>STREAM</i></span><span class="tag"><b>WEBSOCKET</b><i>REALTIME</i></span></div>
+      <div class="tags"><span class="tag"><b>МИКРОФОН</b><i>ЗАПИСЬ</i></span><span class="tag"><b>РЕЧЬ</b><i>РАСПОЗНАВАНИЕ</i></span><span class="tag"><b>ТЕКСТ</b><i>LIVE</i></span></div>
     </div>
     <div class="hero-art" aria-hidden="true">
-      <span class="art-label">03 / Live transcription</span>
+      <span class="art-label">03 / Распознавание речи</span>
       <div class="signal"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-      <div class="art-foot"><span>MONO · 16 KHZ</span><span>STREAMING AUDIO</span></div>
+      <div class="art-foot"><span>МИКРОФОН · ЗАПИСЬ</span><span>РЕЧЬ · ТЕКСТ</span></div>
     </div>
   </section>
   <section class="panel">
     <h2>Рабочая область</h2>
     <p class="intro">Запустите микрофон, чтобы начать распознавание. Промежуточные фразы отображаются приглушённым цветом, подтверждённые фрагменты остаются в истории.</p>
     <section class="card">
-      <div class="topline"><span id="light" class="light active"></span><span>Состояние микрофона</span><span id="status">Готов к запуску</span></div>
+      <div class="topline"><span id="light" class="light active"></span><span>Состояние микрофона</span><span id="status" role="status" aria-live="polite">Готов к запуску</span></div>
       <div class="buttons">
         <button id="toggle" class="primary" type="button">Начать распознавание</button>
         <button id="clear" class="secondary" type="button">Очистить текст</button>
@@ -50,39 +49,47 @@
       </div>
       <div id="box"><span id="final">Добро пожаловать в STT Platform. Нажмите «Начать распознавание», чтобы начать работу с микрофоном.</span> <span id="partial">Ожидание речи…</span></div>
     </section>
-    <div class="details">
-      <div><span>Источник</span><strong>Микрофон устройства</strong></div>
-      <div><span>Транспорт</span><strong>WebSocket · /ws/stt</strong></div>
-      <div><span>Формат аудио</span><strong>PCM · 16 bit · mono</strong></div>
-    </div>
-    <p class="footnote">Для работы распознавания необходим запущенный STT-сервис и доступ к микрофону. Эта страница сохраняет исходный сценарий Vosk.</p>
+    <p class="footnote">Для работы распознавания разрешите доступ к микрофону устройства.</p>
   </section>
 </main>
 <script>
 const $ = id => document.getElementById(id);
-let ws, ctx, stream, node, running = false;
+let ws, ctx, stream, node, running = false, finishRequested = false;
 $('toggle').onclick = () => running ? stop() : start();
 $('clear').onclick = () => { $('final').textContent = ''; $('partial').textContent = ''; };
 async function start() {
+  finishRequested = false;
   try {
     $('status').textContent = 'Запрашиваю микрофон…';
     stream = await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
     ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/stt');
     ws.binaryType = 'arraybuffer';
-    await new Promise((resolve,reject)=>{ws.onopen=resolve;ws.onerror=()=>reject(new Error('нет соединения с сервером'));});
+    await new Promise((resolve,reject)=>{ws.onopen=resolve;ws.onerror=()=>reject(new Error('connection'));});
     ws.onmessage = e => onResult(JSON.parse(e.data));
-    ws.onclose = () => cleanup();
+    ws.onclose = () => {
+      if (running) $('status').textContent = 'Соединение прервано. Проверьте подключение и попробуйте снова.';
+      else if (finishRequested) $('status').textContent = 'Распознавание завершено.';
+      cleanup();
+    };
     ctx = new AudioContext();
-    await ctx.audioWorklet.addModule('pcm-worklet.js');
+    await ctx.audioWorklet.addModule('/stt-pcm-worklet.js');
     const source = ctx.createMediaStreamSource(stream);
     node = new AudioWorkletNode(ctx,'pcm-processor');
     node.port.onmessage = e => {if(ws&&ws.readyState===WebSocket.OPEN)ws.send(e.data);showLevel(new Int16Array(e.data));};
     const mute=ctx.createGain();mute.gain.value=0;source.connect(node).connect(mute).connect(ctx.destination);
-    running=true;$('toggle').textContent='Остановить';$('toggle').classList.add('secondary');$('light').classList.add('active');$('status').textContent='Слушаю… говорите';
-  } catch(err){$('status').textContent='Ошибка: '+err.message;cleanup();}
+    node.port.postMessage('start');
+    running=true;
+    stream.getAudioTracks()[0].onended=()=>{if(running){running=false;$('status').textContent='Микрофон отключился. Подключите его и начните распознавание снова.';if(ws&&ws.readyState===WebSocket.OPEN){ws.send('eof');ws.close();}cleanup();}};
+    $('toggle').textContent='Остановить';$('toggle').classList.add('secondary');$('light').classList.add('active');$('status').textContent='Слушаю… говорите';
+  } catch(err){
+    $('status').textContent = err.message === 'connection'
+      ? 'Не удалось подключиться. Проверьте подключение и попробуйте снова.'
+      : 'Не удалось начать запись. Разрешите доступ к микрофону и попробуйте снова.';
+    cleanup();
+  }
 }
-function stop(){if(!running)return;running=false;$('status').textContent='Обрабатываю остаток…';stream&&stream.getTracks().forEach(t=>t.stop());if(ws&&ws.readyState===WebSocket.OPEN)ws.send('eof');setTimeout(()=>ws&&ws.readyState===WebSocket.OPEN&&ws.close(),3000);}
-function cleanup(){running=false;stream&&stream.getTracks().forEach(t=>t.stop());node&&node.disconnect();ctx&&ctx.state!=='closed'&&ctx.close();stream=node=ctx=null;$('toggle').textContent='Начать распознавание';$('toggle').classList.remove('secondary');$('level').style.width='0';if(!$('status').textContent.startsWith('Ошибка'))$('status').textContent='Готов к запуску';}
+function stop(){if(!running)return;running=false;finishRequested=true;$('status').textContent='Завершаем распознавание…';stream&&stream.getTracks().forEach(t=>{t.onended=null;t.stop();});if(ws&&ws.readyState===WebSocket.OPEN)ws.send('eof');setTimeout(()=>ws&&ws.readyState===WebSocket.OPEN&&ws.close(),3000);}
+function cleanup(){running=false;stream&&stream.getTracks().forEach(t=>{t.onended=null;t.stop();});node&&node.disconnect();ctx&&ctx.state!=='closed'&&ctx.close();stream=node=ctx=null;$('toggle').textContent='Начать распознавание';$('toggle').classList.remove('secondary');$('light').classList.remove('active');$('level').style.width='0';}
 function onResult(m){if(m.type==='partial')$('partial').textContent=m.text;else if(m.type==='final'){$('partial').textContent='';if(m.text){const t=m.text.charAt(0).toUpperCase()+m.text.slice(1);$('final').textContent+=($('final').textContent?' ':'')+t+'.';}}const box=$('box');box.scrollTop=box.scrollHeight;}
 function showLevel(pcm){let max=0;for(let i=0;i<pcm.length;i+=8)max=Math.max(max,Math.abs(pcm[i]));$('level').style.width=Math.min(100,(max/32768)*300)+'%';}
 </script>
