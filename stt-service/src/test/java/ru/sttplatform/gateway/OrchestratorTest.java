@@ -24,14 +24,13 @@ class OrchestratorTest {
     }
 
     @Test
-    void quiet_leading_frame_waits_when_next_frame_has_unconfirmed_voice() {
+    void a_later_unknown_frame_does_not_hold_a_confirmed_current_frame() {
         byte[] quiet = { (byte) 185, 0, (byte) 185, 0 };
         byte[] speech = {0x10, 0x27, 0x10, 0x27};
         assertFalse(Orchestrator.awaitsVoiceRole(10, quiet, List.of()));
-        assertTrue(Orchestrator.awaitsRoleWithLookahead(10, quiet, speech, List.of()));
-        assertFalse(Orchestrator.awaitsRoleWithLookahead(10, quiet, speech,
+        assertTrue(Orchestrator.awaitsVoiceRole(10, speech, List.of()));
+        assertFalse(Orchestrator.awaitsVoiceRole(10, speech,
                 List.of(new Orchestrator.VoiceSpan(10, 14, "Кандидат", "1", false))));
-        assertFalse(Orchestrator.awaitsRoleWithLookahead(10, quiet, null, List.of()));
     }
 
     @Test

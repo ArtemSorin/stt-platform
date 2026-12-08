@@ -44,11 +44,18 @@ def serve(judge):
     return server, service, f"http://127.0.0.1:{server.server_address[1]}"
 
 
+def close_server(server):
+    """Останавливает HTTP-поток и освобождает сокет тестового сервера."""
+    server.shutdown()
+    server.server_close()
+
+
 def post(url, body, headers=None):
     req = urllib.request.Request(url, json.dumps(body).encode("utf-8"), {"Content-Type": "application/json", **(headers or {})})
     try:
         with urllib.request.urlopen(req, timeout=10) as r:
-            return r.status, json.loads(r.read())
+            payload = r.read()
+            return r.status, json.loads(payload) if payload else None
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read())
 
@@ -74,7 +81,7 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(status["requests"], 1)
             self.assertEqual(status["backend"], "fake")
         finally:
-            server.shutdown()
+            close_server(server)
 
     def test_bad_json_is_400_and_unknown_path_404(self):
         server, _, url = serve(FakeJudge())
@@ -85,7 +92,7 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(ctx.exception.code, 400)
             self.assertEqual(post(url + "/nowhere", REQUEST)[0], 404)
         finally:
-            server.shutdown()
+            close_server(server)
 
     @unittest.skipUnless(parse_request, "frida_decisions не установлен")
     def test_invalid_request_is_reported_as_400_with_field(self):
@@ -95,7 +102,7 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(status, 400)
             self.assertEqual(body["error"]["field"], "questions.q.criteria")
         finally:
-            server.shutdown()
+            close_server(server)
 
     def test_high_priority_overtakes_queued_low_priority(self):
         judge = FakeJudge(delay=0.15)
@@ -120,7 +127,119 @@ class ServerTest(unittest.TestCase):
                 t.join()
             self.assertEqual(order, ["busy", "high", "low"])
         finally:
-            server.shutdown()
+            close_server(server)
+
+    def test_decision_cancels_waiting_preview_and_runs_before_background_score(self):
+        judge = FakeJudge(delay=0.01)
+        server, service, url = serve(judge)
+        results = {}
+
+        def call(name, priority):
+            req = dict(REQUEST, state=name)
+            results[name] = post(url + "/judge", req, {"X-Priority": priority})[0]
+
+        def queued(count):
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                with service.gate._cond:
+                    if sum(ticket.priority == "preview" for ticket in service.gate._queue) >= count:
+                        return True
+                time.sleep(0.005)
+            return False
+
+        try:
+            # Занимаем модель контролируемым длинным первым расчётом.
+            judge.delay = 0.18
+            score = threading.Thread(target=call, args=("busy", "score"))
+            score.start()
+            deadline = time.monotonic() + 2
+            while not judge.calls and time.monotonic() < deadline:
+                time.sleep(0.005)
+
+            preview = threading.Thread(target=call, args=("stale-preview", "preview"))
+            preview.start()
+            self.assertTrue(queued(1), "подсказка должна ждать занятый слот")
+            decision = threading.Thread(target=call, args=("next-question", "decision"))
+            decision.start()
+            for worker in (score, preview, decision):
+                worker.join(3)
+                self.assertFalse(worker.is_alive(), "HTTP-запрос не завершился")
+
+            self.assertEqual(results["stale-preview"], 204)
+            self.assertEqual(results["next-question"], 200)
+            self.assertEqual([request["state"] for request in judge.calls], ["busy", "next-question"])
+            status = service.status()
+            self.assertEqual(status["cancelled_previews"], 1)
+            self.assertEqual(status["errors"], 0, "снятая подсказка не считается сбоем модели")
+            self.assertIsNotNone(status["queue_wait_avg_ms"])
+        finally:
+            close_server(server)
+
+    def test_final_score_cancels_waiting_preview_instead_of_waiting_for_it(self):
+        judge = FakeJudge(delay=0.18)
+        server, service, url = serve(judge)
+        results = {}
+
+        def call(name, priority):
+            req = dict(REQUEST, state=name)
+            results[name] = post(url + "/judge", req, {"X-Priority": priority})[0]
+
+        try:
+            busy = threading.Thread(target=call, args=("busy", "decision"))
+            busy.start()
+            deadline = time.monotonic() + 2
+            while not judge.calls and time.monotonic() < deadline:
+                time.sleep(0.005)
+
+            preview = threading.Thread(target=call, args=("stale-preview", "preview"))
+            preview.start()
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                with service.gate._cond:
+                    if any(ticket.priority == "preview" for ticket in service.gate._queue):
+                        break
+                time.sleep(0.005)
+
+            report = threading.Thread(target=call, args=("final-report", "score"))
+            report.start()
+            for worker in (busy, preview, report):
+                worker.join(3)
+                self.assertFalse(worker.is_alive(), "HTTP-запрос не завершился")
+
+            self.assertEqual(results["stale-preview"], 204)
+            self.assertEqual(results["final-report"], 200)
+            self.assertEqual([request["state"] for request in judge.calls], ["busy", "final-report"])
+            self.assertEqual(service.status()["errors"], 0)
+        finally:
+            close_server(server)
+
+    def test_new_preview_cancels_an_older_waiting_preview(self):
+        gate = fs.PriorityGate()
+        gate.acquire("score", "busy")
+        results = {}
+
+        def acquire(name):
+            results[name] = gate.acquire("preview", name)
+            if results[name]:
+                gate.release()
+
+        old = threading.Thread(target=acquire, args=("old",))
+        old.start()
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            with gate._cond:
+                if gate._queue:
+                    break
+            time.sleep(0.005)
+        new = threading.Thread(target=acquire, args=("new",))
+        new.start()
+        old.join(2)
+        self.assertFalse(old.is_alive())
+        self.assertFalse(results["old"])
+        gate.release()
+        new.join(2)
+        self.assertFalse(new.is_alive())
+        self.assertTrue(results["new"])
 
 
 class GateTest(unittest.TestCase):
@@ -144,6 +263,44 @@ class GateTest(unittest.TestCase):
         low.join()
         high.join()
         self.assertEqual(events, ["high", "low"])
+
+    def test_matching_preview_can_be_promoted_ahead_of_a_waiting_final_score(self):
+        gate = fs.PriorityGate()
+        gate.acquire("score", "busy")
+        order = []
+
+        def worker(name, priority):
+            acquired = gate.acquire(priority, name)
+            order.append((name, acquired))
+            if acquired:
+                gate.release()
+
+        report = threading.Thread(target=worker, args=("report", "score"))
+        report.start()
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            with gate._cond:
+                if gate._queue:
+                    break
+            time.sleep(0.005)
+        preview = threading.Thread(target=worker, args=("same", "preview"))
+        preview.start()
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            with gate._cond:
+                if len(gate._queue) == 2:
+                    break
+            time.sleep(0.005)
+        try:
+            self.assertEqual(len(gate._queue), 2)
+            self.assertEqual(gate.promote("same"), "queued")
+        finally:
+            gate.release()
+        preview.join(2)
+        report.join(2)
+        self.assertFalse(preview.is_alive())
+        self.assertFalse(report.is_alive())
+        self.assertEqual(order, [("same", True), ("report", True)])
 
 
 if __name__ == "__main__":

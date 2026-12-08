@@ -66,7 +66,8 @@ class FinalizationScoringControllerTest {
                 null, null, null, null, null, null);
         var catalog = mock(CatalogStore.class);
         when(catalog.find(id)).thenReturn(new CatalogStore.Interview(id, catalogVersion, "finished", List.of(), "running"));
-        when(catalog.bind(id)).thenReturn(ItOneTestBank.entries());
+        var pinnedEntries = ItOneTestBank.entries();
+        when(catalog.bind(id)).thenReturn(pinnedEntries);
 
         var knowledge = ItOneTestBank.knowledge();
         var session = new InterviewSession(knowledge, List.of(Level.INTERN), new DecisionPolicy(2, 0.08));
@@ -111,10 +112,14 @@ class FinalizationScoringControllerTest {
         var binding = ItOneReportLayout.load().byId(prompt.stableQuestionId());
         assertNotNull(binding);
         Document questions = parse(parts.get("xl/worksheets/sheet2.xml"));
+        var pinnedQuestion = pinnedEntries.stream().filter(question -> question.id().equals(prompt.stableQuestionId())).findFirst().orElseThrow();
+        assertEquals(pinnedQuestion.text() + " — Тема: " + pinnedQuestion.topic(), cellText(questions, "E" + binding.row()),
+                "архив берёт текст из каталога, закреплённого за этим интервью");
         assertEquals("5", cellText(questions, "F" + binding.row()));
         assertTrue(cellText(questions, "I" + binding.row()).contains("FRIDA по финальной транскрипции"));
         Document summary = parse(parts.get("xl/worksheets/sheet1.xml"));
         assertTrue(cellText(summary, "D5").contains("Оценок FRIDA: 1"));
+        verify(catalog).bind(id);
     }
 
     private static Map<String, byte[]> unzip(byte[] xlsx) throws Exception {

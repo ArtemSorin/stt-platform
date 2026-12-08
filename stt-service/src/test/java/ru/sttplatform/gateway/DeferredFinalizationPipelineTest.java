@@ -4,11 +4,13 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.api.io.TempDir;
 import ru.sttplatform.common.json.Json;
+import ru.sttplatform.common.archive.ArchiveQueue;
 import ru.sttplatform.gateway.session.Orchestrator;
 import ru.sttplatform.stt.integration.IntegrationProperties;
 import ru.sttplatform.stt.whisper.WhisperClient;
 import ru.sttplatform.testsupport.MiniWsServer;
 import java.nio.file.Path;
+import java.util.UUID;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -18,6 +20,46 @@ import static org.mockito.Mockito.*;
 import static ru.sttplatform.testsupport.MiniWsServer.await;
 
 class DeferredFinalizationPipelineTest {
+    @org.junit.jupiter.api.Test
+    void durable_report_handoff_completes_capture_without_waiting_for_archive_worker(@TempDir Path dir) throws Exception {
+        try (var stt = new MiniWsServer(); var analytics = new MiniWsServer()) {
+            stt.onText = (conn, text) -> { if ("eof".equals(text)) conn.close(); };
+            String id = UUID.randomUUID().toString();
+            AtomicInteger sequence = new AtomicInteger(1);
+            analytics.onText = (connection, text) -> {
+                try {
+                    var event = Json.tree(text);
+                    if ("start".equals(event.path("type").asText()))
+                        connection.sendText(Json.write(Json.map("type", "question", "questionId", "Q1", "text", "Вопрос?",
+                                "sessionId", id, "sequence", sequence.getAndIncrement(), "attemptId", 0, "audioSample", 0)));
+                    if ("prepare_final".equals(event.path("type").asText()))
+                        connection.sendText(Json.write(Json.map("type", "finalization_ready", "sessionId", id,
+                                "sequence", sequence.getAndIncrement(), "attemptId", 1, "audioSample", 16000)));
+                } catch (Exception error) { throw new IllegalStateException(error); }
+            };
+            var archive = mock(ArchiveQueue.class);
+            try (var orchestrator = new Orchestrator(dir.resolve("durable-handoff"), stt.httpUrl(), analytics.httpUrl(), id,
+                    true, new IntegrationProperties(null, null), mock(WhisperClient.class), false, "", true,
+                    dir.resolve("spool"), true)) {
+                orchestrator.setArchiveQueue(archive);
+                orchestrator.setBackgroundFinalization(true);
+                var analyticsPeer = analytics.awaitConnection(0, 3000);
+                assertTrue(await(() -> orchestrator.status().get("question") != null, 3000));
+                orchestrator.questionAsked();
+                orchestrator.submitChannels(0, new byte[32000], new byte[32000]);
+                analyticsPeer.sendText(Json.write(Json.map("type", "decision", "answerId", 1,
+                        "sessionId", id, "sequence", sequence.getAndIncrement(), "attemptId", 1,
+                        "audioSample", 16000, "recognized", "итоговый ответ")));
+                assertTrue(await(() -> orchestrator.status().get("decision") != null, 3000));
+
+                orchestrator.finish(1, List.of());
+
+                assertTrue(orchestrator.finalizationQueued(), "закрытый снимок передан в долговечную очередь");
+                verify(archive).enqueueFinalization(UUID.fromString(id));
+            }
+        }
+    }
+
     @ParameterizedTest
     @CsvSource({"false,false,false,false,false,false", "true,false,false,false,false,false", "false,true,false,false,false,false", "true,true,false,false,false,false", "false,false,true,false,false,false", "false,false,false,true,false,false", "false,false,false,false,true,false", "false,false,false,false,true,true"})
     void full_or_fallback_answer_is_sent_before_report(boolean whisperFails, boolean twoChannels, boolean captureLost,

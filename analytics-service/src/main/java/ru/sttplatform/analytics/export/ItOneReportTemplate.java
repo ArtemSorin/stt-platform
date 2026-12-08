@@ -24,6 +24,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -176,13 +177,13 @@ public final class ItOneReportTemplate {
             setInlineIfPresent(sheet, "C" + row, "Фикс");
             setInline(sheet, "D" + row, binding.priority().equals("HIGH") ? "Высокий приоритет" : "Средний приоритет");
             setInline(sheet, binding.address().substring(binding.address().indexOf('!') + 1),
-                    "Тема: " + question.topic() + "\n" + question.question());
+                    question.question() + " — Тема: " + question.topic());
             setInline(sheet, "K" + row, question.criteria());
             setInline(sheet, "L" + row, question.criteria());
             setInline(sheet, "M" + row, question.criteria());
             setInline(sheet, "N" + row, question.reference());
             ItOneAssessment.Result assessment = ItOneAssessment.evaluate(question);
-            setInline(sheet, "I" + row, assessment.comment());
+            setInline(sheet, "I" + row, assessmentComment(question, assessment.comment()));
             if (assessment.score() == null) clearCell(sheet, "F" + row);
             else {
                 setNumber(sheet, "F" + row, assessment.score());
@@ -192,6 +193,23 @@ public final class ItOneReportTemplate {
         setInline(sheet, "B44", "ПРОФИЛЬ JAVA");
         setInline(sheet, "D44", "Только для Senior кандидатов");
         setInline(sheet, "D55", "Профиль Java: production-инцидент");
+    }
+
+    /** Добавляет фактически заданные уточнения в существующее поле комментария, не расширяя форму. */
+    private static String assessmentComment(InterviewDetails.ReportQuestion question, String comment) {
+        Set<String> clarifications = new LinkedHashSet<>();
+        if (question.result() != null) for (InterviewDetails.AttemptDetail attempt : question.result().attempts()) {
+            if (!attempt.followUp() || attempt.prompt() == null || attempt.prompt().isBlank()) continue;
+            String text = attempt.prompt().strip();
+            if (attempt.answered() && attempt.answer() != null && !attempt.answer().isBlank())
+                text += " — ответ: " + attempt.answer().strip();
+            clarifications.add(text);
+        }
+        if (clarifications.isEmpty()) question.followUps().stream().filter(InterviewDetails.FollowUpInfo::asked)
+                .map(InterviewDetails.FollowUpInfo::text).filter(text -> text != null && !text.isBlank())
+                .map(String::strip).forEach(clarifications::add);
+        if (clarifications.isEmpty()) return comment;
+        return comment + " Заданные уточнения: " + String.join("; ", clarifications) + ".";
     }
 
     private static void clearTaskExamples(Document tasks) throws IOException {

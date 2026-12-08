@@ -72,7 +72,7 @@ class ExcelReportTest {
             String[] source = bank.get(binding.questionId());
             assertNotNull(source, binding.questionId());
             int row = binding.row();
-            assertEquals("Тема: " + source[0] + "\n" + source[1],
+            assertEquals(source[1] + " — Тема: " + source[0],
                     value(questions, "E" + row, sst), binding.questionId() + " prompt and topic");
             assertEquals(source[3], value(questions, "K" + row, sst), binding.questionId() + " criteria");
             assertEquals(source[3], value(questions, "L" + row, sst), binding.questionId() + " criteria");
@@ -111,6 +111,60 @@ class ExcelReportTest {
         assertEquals("Expert", value(summary, "G7", sharedStrings(strong)));
         assertEquals("", value(summary, "G22", sharedStrings(strong)),
                 "незаданный обязательный вопрос не получает оценку в сводке");
+    }
+
+    @Test
+    void mandatory_summary_uses_visible_bank_questions_and_fills_only_scored_required_answers() throws Exception {
+        InterviewDetails base = ItOneTestBank.details(1.0);
+        InterviewDetails details = withAnsweredQuestion(base, "Q013", base.questions().get(0));
+        Map<String, byte[]> parts = unzip(InterviewExcelReport.build(details));
+        Map<Integer, String> sst = sharedStrings(parts);
+        Document questionSheet = parse(parts.get("xl/worksheets/sheet2.xml"));
+        Document summary = parse(parts.get("xl/worksheets/sheet1.xml"));
+
+        var layout = ItOneReportLayout.load();
+        List<ItOneReportLayout.RowBinding> required = layout.bindings().stream()
+                .filter(ItOneReportLayout.RowBinding::mandatory).sorted(java.util.Comparator.comparingInt(ItOneReportLayout.RowBinding::row)).toList();
+        for (int i = 0; i < required.size(); i++) {
+            var binding = required.get(i);
+            var source = details.reportQuestions().stream().filter(item -> item.questionId().equals(binding.questionId())).findFirst().orElseThrow();
+            String prompt = value(questionSheet, "E" + binding.row(), sst);
+            assertTrue(prompt.startsWith(source.question()), binding.questionId() + " shows the exact Java-bank prompt first");
+            assertFalse(prompt.contains("\n"), "основной вопрос и тема помещаются в одну строку без изменения геометрии");
+            assertEquals(prompt, value(summary, "C" + (22 + i), sst), "формула сводки показывает текст после пересчёта");
+        }
+        assertEquals("5", value(questionSheet, "F11", sst), "оценённый обязательный вопрос остаётся числом");
+        assertEquals("5", value(summary, "G22", sst), "формула обязательной оценки ссылается на заполненный балл");
+        assertEquals("", value(summary, "G23", sst), "незаданный обязательный вопрос не получает вымышленную оценку");
+        assertTrue(formulas(parts).get("xl/worksheets/sheet1.xml!G22").contains("F11"));
+        assertTrue(formulas(parts).get("xl/worksheets/sheet1.xml!C22").contains("E11"));
+    }
+
+    @Test
+    void actual_follow_up_prompt_and_answer_are_added_to_the_existing_comment_field() throws Exception {
+        InterviewDetails base = ItOneTestBank.details(1.0);
+        var original = base.reportQuestions().stream().filter(question -> "Q001".equals(question.questionId())).findFirst().orElseThrow();
+        String prompt = ItOneTestBank.entries().stream().filter(question -> "Q001".equals(question.id()))
+                .findFirst().orElseThrow().followUps().get(0).text();
+        String answer = "После компиляции получается файл с байткодом.";
+        var result = original.result();
+        var attempts = new ArrayList<>(result.attempts());
+        attempts.add(new InterviewDetails.AttemptDetail(true, 1, prompt, answer, true, "Whisper", 7,
+                1000, 4000, null, 0.8, 0.8, "NEXT_QUESTION", "criteria_met", result.attempts().get(0).answeredAt(), null));
+        var details = new InterviewDetails.QuestionDetail(result.number(), result.level(), result.topic(), result.question(),
+                result.reference(), result.criteria(), result.followUps(), attempts, result.concepts(), result.coverage(),
+                result.completeness(), result.technical(), result.terminology(), result.speed(), result.termsUsed(),
+                result.slangUsed(), result.hedgeCount(), result.words(), result.comment(), result.verdict());
+        var reportQuestion = new InterviewDetails.ReportQuestion(original.questionId(), original.level(), original.topic(),
+                original.question(), original.reference(), original.criteria(), original.followUps(), original.answerState(), details);
+        List<InterviewDetails.ReportQuestion> questions = base.reportQuestions().stream()
+                .map(question -> question.questionId().equals("Q001") ? reportQuestion : question).toList();
+        InterviewDetails input = copyWithReportQuestions(base, questions);
+
+        Map<String, byte[]> parts = unzip(InterviewExcelReport.build(input));
+        String comment = value(parse(parts.get("xl/worksheets/sheet2.xml")), "I2", sharedStrings(parts));
+        assertTrue(comment.contains(prompt), "отображается формулировка из фактической попытки уточнения");
+        assertTrue(comment.contains(answer), "ответ уточнения остаётся в существующем поле комментария");
     }
 
     @Test
@@ -162,6 +216,24 @@ class ExcelReportTest {
             while ((entry = zip.getNextEntry()) != null) parts.put(entry.getName(), zip.readAllBytes());
         }
         return parts;
+    }
+
+    private static InterviewDetails withAnsweredQuestion(InterviewDetails base, String questionId,
+                                                          InterviewDetails.QuestionDetail result) {
+        List<InterviewDetails.ReportQuestion> questions = base.reportQuestions().stream().map(question ->
+                question.questionId().equals(questionId)
+                        ? new InterviewDetails.ReportQuestion(question.questionId(), question.level(), question.topic(),
+                        question.question(), question.reference(), question.criteria(), question.followUps(),
+                        InterviewDetails.AnswerState.ANSWERED, result)
+                        : question).toList();
+        return copyWithReportQuestions(base, questions);
+    }
+
+    private static InterviewDetails copyWithReportQuestions(InterviewDetails base,
+                                                              List<InterviewDetails.ReportQuestion> questions) {
+        return new InterviewDetails(base.candidate(), base.levels(), base.startedAt(), base.finishedAt(), base.finishedEarly(),
+                base.plannedQuestions(), base.answeredQuestions(), base.report(), base.questions(), base.termsUsed(),
+                base.slangUsed(), base.settings(), base.bankVersion(), questions);
     }
 
     private static Document parse(byte[] xml) throws Exception {

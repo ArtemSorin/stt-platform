@@ -6,7 +6,7 @@ let stream, display, context, micSource, systemSource, worklet, sessionId;
 let mode = 'idle', sequence = 0, closing = false, finishRequested = false, pending = Promise.resolve(), stopResolver, workletFailed = false;
 let enrollmentStartedAt = 0, enrollmentTimer, enrollmentFinishing = false;
 let startTime = 0, polling = false, currentQuestionKey = '', scheduledQuestionKey = '', questionTimer;
-let lastDecision = '', lastPreviewKey = '', lastPreviewId = '', lastReportSignature = '';
+let lastReportSignature = '';
 let noticeSource = '';
 let voices = [], activeQuestion = null, questionBlocked = false, questionRetracted = false;
 // Поколение отсеивает запоздавшие события отменённой озвучки и предыдущего интервью.
@@ -15,9 +15,9 @@ let voiceRotationStartId = '';
 let archivedReportSession = '', archivedReport = null, archivedReportLoading = '', legacyReportSession = '';
 const questionVoiceAssignments = new Map();
 
-async function request(path, body, headers = {}) {
+async function request(path, body, headers = {}, token = sessionId) {
   const response = await fetch(path, {method: body === undefined ? 'GET' : 'POST', body,
-    headers: {...headers, ...(sessionId ? {'X-Session-Id': sessionId} : {})}});
+    headers: {...headers, ...(token ? {'X-Session-Id': token} : {})}});
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
   return data;
@@ -38,10 +38,6 @@ function recordTts(event, questionText, voice) {
   request('/api/tts/event', JSON.stringify({event, question:questionText,
     voice:voice?.name || '', voice_lang:voice?.lang || ''}), {'Content-Type':'application/json'})
     .catch(() => {});
-}
-function actionText(action) {
-  return ({ASK_FOLLOW_UP:'Нужно уточнение', NEXT_QUESTION:'Ответ достаточный · следующий вопрос',
-    FINISH:'Вопросы завершены'})[action] || 'Решение';
 }
 function scoreText(value) {
   if (value == null || value === '') return '—';
@@ -239,35 +235,6 @@ function render(status) {
       speakQuestion(question, key);
     }
     }
-  }
-
-  const preview = integration.preview;
-  if (preview) {
-    const previewKey = [preview.recognized, preview.action, preview.coveragePercent, preview.suggestedFollowUp].join('|');
-    $('preview').textContent = `Предварительно · ${actionText(preview.action)} · ${preview.engine === 'frida' ? 'оценка ответа' : 'покрытие ответа'} ${preview.coveragePercent}%${preview.engine === 'frida' && preview.lexicalCoveragePercent != null ? ` · совпадение с эталоном ${preview.lexicalCoveragePercent}%` : ''} · ${preview.answerWords} слов`
-      + (preview.suggestedFollowUp ? ` · Уточнить: ${preview.suggestedFollowUp}` : '')
-      ;
-    if (previewKey !== lastPreviewKey) lastPreviewKey = previewKey;
-    if (preview.event_id && preview.event_id !== lastPreviewId) {
-      lastPreviewId = preview.event_id;
-      request('/api/ui/seen', new Uint8Array(), {'X-Event-Id':String(preview.event_id)})
-        .catch(() => {});
-    }
-  } else if (lastPreviewKey) {
-    $('preview').textContent = 'Предварительная подсказка отменена: говорящий не определён.';
-    lastPreviewKey = '';
-  }
-  if (integration.decision) {
-    const d = integration.decision;
-    $('decision').textContent = `${actionText(d.action)} · ${d.engine === 'frida' ? 'оценка ответа' : 'покрытие ответа'} ${d.coveragePercent ?? '—'}%${d.engine === 'frida' && d.lexicalCoveragePercent != null ? ` · совпадение с эталоном ${d.lexicalCoveragePercent}%` : ''} · ${d.answerWords ?? '—'} слов`;
-    if (d.event_id && d.event_id !== lastDecision) {
-      lastDecision = d.event_id;
-      request('/api/ui/seen', new Uint8Array(), {'X-Event-Id': String(d.event_id)})
-        .catch(() => {});
-    }
-  } else if (lastDecision) {
-    lastDecision = '';
-    $('decision').textContent = 'Решение отменено: кандидат продолжил ответ; текущий вопрос сохранён.';
   }
 
   if (phase === 'retry') {
@@ -468,14 +435,13 @@ async function prepareAudio() {
 }
 async function startEnrollment() {
   clearError(); enroll.disabled = true; mode = 'opening'; sessionId = undefined;
-  currentQuestionKey = scheduledQuestionKey = ''; lastDecision = ''; lastPreviewKey = lastPreviewId = '';
+  currentQuestionKey = scheduledQuestionKey = '';
   questionVoiceAssignments.clear(); voiceRotationStartId = '';
   enrollmentFinishing = false; enrollmentStartedAt = 0;
   finishRequested = false; lastReportSignature = '';
   $('final-report').hidden = true; $('report-body').hidden = true;
   $('report-state').textContent = 'Итоговая оценка появится после завершения интервью.';
-  $('question').textContent = 'Появится после записи эталона'; $('preview').textContent = 'Предварительной подсказки пока нет';
-  $('decision').textContent = 'Ожидаем ответ кандидата';
+  $('question').textContent = 'Появится после записи эталона'; $('role').textContent = '—';
   try {
     if (!navigator.mediaDevices?.getDisplayMedia || !navigator.mediaDevices?.getUserMedia)
       throw new Error('Откройте страницу на localhost в Chrome или Edge.');
@@ -517,9 +483,17 @@ async function finishEnrollment() {
 }
 async function finishInterview() {
   if (closing || mode !== 'live') return;
+  const endingSession = sessionId;
   closing = true; finishRequested = true; finish.disabled = true;
   renderFinalReport(null, 'stopping');
-  try { await stopAudio(); mode = 'stopping'; await pending; render(await request('/api/finish', new Uint8Array(), {'X-Stop-Reason':'requested'})); }
+  try {
+    await stopAudio(); mode = 'stopping';
+    let deliveryIncomplete = false;
+    try { await pending; } catch (_) { deliveryIncomplete = true; }
+    const stopped = await request('/api/finish', new Uint8Array(), {'X-Stop-Reason':'requested'}, endingSession);
+    render(stopped);
+    if (deliveryIncomplete) showNotice('Часть аудиоданных не удалось передать. Проверьте полноту итоговой записи.', 'audio');
+  }
   catch (error) {
     showError();
     $('report-state').textContent = 'Не удалось завершить интервью. Проверьте доступные материалы в архиве.';

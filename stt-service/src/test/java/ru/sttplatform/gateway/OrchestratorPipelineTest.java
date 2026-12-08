@@ -5,9 +5,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.test.util.ReflectionTestUtils;
 import ru.sttplatform.common.json.Json;
 import ru.sttplatform.gateway.session.Orchestrator;
 import ru.sttplatform.stt.integration.IntegrationProperties;
+import ru.sttplatform.stt.transcript.ArchiveWave;
+import ru.sttplatform.stt.transcript.InterviewAudioSpool;
 import ru.sttplatform.stt.vosk.SpeechSession;
 import ru.sttplatform.stt.vosk.SpeechSessionFactory;
 import ru.sttplatform.testsupport.MiniWsServer;
@@ -17,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -151,7 +155,7 @@ class OrchestratorPipelineTest {
     // ---------------------------------------------------------------- тесты
 
     @Test
-    void delayed_roles_are_held_and_only_confirmed_candidate_audio_reaches_vad() throws Exception {
+    void expired_unknown_fragment_is_skipped_and_later_candidate_speech_keeps_flowing() throws Exception {
         try (var separateStt = new MiniWsServer(); var separateAnalytics = new MiniWsServer()) {
             var frames = new CopyOnWriteArrayList<JsonNode>();
             separateAnalytics.onText = (connection, text) -> {
@@ -161,41 +165,45 @@ class OrchestratorPipelineTest {
             try (var separate = new Orchestrator(dir.resolve("stalled"), separateStt.httpUrl(),
                     separateAnalytics.httpUrl(), "stalled", false,
                     new IntegrationProperties(null, null), null, false, "", true)) {
+                AtomicLong roleClock = new AtomicLong();
+                ReflectionTestUtils.setField(separate, "roleConfirmationClock",
+                        (java.util.function.LongSupplier) roleClock::get);
                 var peer = separateAnalytics.awaitConnection(0, 3000);
                 var sttPeer = separateStt.awaitConnection(0, 3000);
                 peer.sendText(Json.write(Json.map("type", "question", "sessionId", "stalled",
                         "sequence", 1, "graceMs", 0, "text", "Вопрос")));
                 assertTrue(await(() -> separate.status().get("question") != null, 3000));
                 separate.questionAsked();
-                for (int i = 0; i < 240; i++) {
+                for (int i = 0; i < 40; i++) {
                     separate.submitChannels(i * 800L, voiced(), new byte[FRAME_BYTES]);
-                    if (i % 20 == 19) {
-                        int expected = i + 1;
-                        assertTrue(await(() -> sttPeer.binaries.size() >= expected, 3000));
-                    }
                 }
-                assertFalse(frames.stream().anyMatch(frame -> "frame".equals(frame.path("type").asText())
-                        && "SPEAKING".equals(frame.path("vadState").asText())),
-                        "неподтверждённая речь не должна менять VAD после прежнего 8-секундного предела");
-                assertNull(separate.status().get("candidate_warning"));
-                assertNull(separate.status().get("bridge_error"));
+                assertTrue(await(() -> sttPeer.binaries.size() >= 40, 3000));
                 sttPeer.sendText(Json.write(Json.map("type", "final", "text", "ответ кандидата голос интервьюера",
-                        "words", List.of(Json.map("word", "ответ", "start", .2, "end", .4),
-                                Json.map("word", "кандидата", "start", .4, "end", .6),
-                                Json.map("word", "интервьюера", "start", 6.2, "end", 6.6)))));
+                        "words", List.of(Json.map("word", "неопределённое", "start", .2, "end", .4),
+                                Json.map("word", "ответ", "start", 1.2, "end", 1.4),
+                                Json.map("word", "кандидата", "start", 1.4, "end", 1.6)))));
                 assertTrue(await(() -> !frames.isEmpty(), 3000));
+                // Модель не успела подтвердить начальный 640-мс отрезок; следующий говорящий уже известен.
+                roleClock.set(641_000_000L);
                 separate.onDiarization(List.of(
-                        Map.of("start", 0.0, "end", 6.0, "label", "Кандидат", "source_speaker_id", "1"),
-                        Map.of("start", 6.0, "end", 12.0, "label", "Интервьюер 1", "source_speaker_id", "2")),
-                        List.of(), 12.0, false);
+                        Map.of("start", 0.64, "end", 2.0, "label", "Кандидат", "source_speaker_id", "1")),
+                        List.of(), 3.0, false);
                 assertTrue(await(() -> frames.stream().anyMatch(frame -> "frame".equals(frame.path("type").asText())
                         && "SPEAKING".equals(frame.path("vadState").asText())), 3000),
-                        "подтверждённая роль после 12 секунд должна освободить сохранённое аудио");
+                        "подтверждённая последующая речь не должна ждать конца интервью");
                 assertTrue(await(() -> frames.stream().filter(frame -> "frame".equals(frame.path("type").asText()))
                         .anyMatch(frame -> frame.path("text").asText().contains("ответ кандидата")), 3000));
                 assertFalse(frames.stream().filter(frame -> "frame".equals(frame.path("type").asText()))
-                        .anyMatch(frame -> frame.path("text").asText().contains("интервьюера")),
-                        "слова подтверждённого интервьюера не попадают в ответ кандидата");
+                        .anyMatch(frame -> frame.path("text").asText().contains("неопределённое")),
+                        "речь из уже пропущенного неопределённого интервала не попадает в ответ кандидата");
+                @SuppressWarnings("unchecked")
+                List<Map<String, Object>> timeline = (List<Map<String, Object>>) separate.status().get("timeline_words");
+                assertEquals("omitted", timeline.get(0).get("role_status"),
+                        "поздняя роль не должна возвращать пропущенный фрагмент кандидату");
+                assertTrue(separate.status().get("omitted_audio_ranges") instanceof List<?> ranges && !ranges.isEmpty());
+                assertNull(separate.status().get("bridge_error"), "тайм-аут роли не включает аварийный режим и не роняет интервью");
+                assertNull(separate.status().get("diarization_fallback"),
+                        "одна лишь задержка подтверждения роли не должна включать резерв системного звука");
                 long previous = -1;
                 for (JsonNode frame : frames) if ("frame".equals(frame.path("type").asText())
                         && frame.path("samples").asInt() > 0) {
@@ -204,6 +212,41 @@ class OrchestratorPipelineTest {
                     previous = start;
                 }
             }
+        }
+    }
+
+    @Test
+    void uncertain_live_role_does_not_change_the_original_two_channel_wav() throws Exception {
+        try (var separateStt = new MiniWsServer(); var separateAnalytics = new MiniWsServer();
+             var separate = new Orchestrator(dir.resolve("raw-audio"), separateStt.httpUrl(),
+                     separateAnalytics.httpUrl(), "raw-audio", false,
+                     new IntegrationProperties(null, null), null, false, "", true,
+                     dir.resolve("spool"), true)) {
+            byte[] system = voiced();
+            byte[] microphone = new byte[FRAME_BYTES];
+            for (int i = 0; i < microphone.length; i += 2) {
+                microphone[i] = 0x34;
+                microphone[i + 1] = 0x12;
+            }
+            separate.submitChannels(0, system, microphone);
+
+            InterviewAudioSpool spool = (InterviewAudioSpool) ReflectionTestUtils.getField(separate, "audioSpool");
+            assertNotNull(spool);
+            spool.seal(FRAME_BYTES / 2L);
+            Path wave = dir.resolve("raw-audio.wav");
+            ArchiveWave.write(spool.path(), wave, spool.channels(), spool.samples());
+
+            byte[] expectedPcm = new byte[system.length * 2];
+            for (int i = 0, target = 0; i < system.length; i += 2, target += 4) {
+                expectedPcm[target] = system[i];
+                expectedPcm[target + 1] = system[i + 1];
+                expectedPcm[target + 2] = microphone[i];
+                expectedPcm[target + 3] = microphone[i + 1];
+            }
+            byte[] archive = java.nio.file.Files.readAllBytes(wave);
+            assertEquals(44 + expectedPcm.length, archive.length);
+            assertArrayEquals(expectedPcm, java.util.Arrays.copyOfRange(archive, 44, archive.length),
+                    "live-фильтрация ролей не изменяет исходные синхронные каналы WAV");
         }
     }
 
@@ -288,6 +331,9 @@ class OrchestratorPipelineTest {
                         "sequence", 1, "graceMs", 0, "text", "Вопрос", "followUp", false)));
                 assertTrue(await(() -> separate.status().get("question") != null, 3000));
                 separate.questionAsked();
+                // Эта подтверждённая роль получена до переполнения; последующий отказ не должен стирать её.
+                separate.onDiarization(List.of(Map.of("start", 0.0, "end", 0.5,
+                        "label", "Кандидат", "source_speaker_id", "candidate")), List.of(), 0.5, false);
                 var sttPeer = separateStt.awaitConnection(0, 3000);
                 for (int i = 0; i < 20; i++) separate.submitChannels(i * 800L, voiced(), new byte[FRAME_BYTES]);
                 sttPeer.sendText(Json.write(Json.map("type", "final", "text", "ответ кандидат резерв",
@@ -305,7 +351,7 @@ class OrchestratorPipelineTest {
                 @SuppressWarnings("unchecked")
                 List<Map<String, Object>> words = (List<Map<String, Object>>) separate.status().get("timeline_words");
                 assertEquals("confirmed", words.get(0).get("role_status"));
-                assertEquals("Кандидат", words.get(0).get("role"));
+                assertEquals("Кандидат", words.get(0).get("role"), words.get(0).toString());
                 assertEquals("fallback", words.get(1).get("role_status"));
                 assertEquals("Кандидат", words.get(1).get("role"));
             }

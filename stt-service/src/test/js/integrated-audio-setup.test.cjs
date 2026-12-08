@@ -61,10 +61,14 @@ function harness({rate = 16000, echoCancellation = true} = {}) {
     document:{getElementById:element, createElement:makeNode, createTextNode:text => ({textContent:text})},
     window:{}, AudioContext:FakeAudioContext, AudioWorkletNode:FakeWorklet, MediaStream:FakeMediaStream,
     navigator:{mediaDevices:{
-      getDisplayMedia:async options => { calls.displayOptions = options; return display; },
-      getUserMedia:async options => { calls.micOptions = options; return microphoneStream; }
+      getDisplayMedia:async options => { calls.displayOptions = options; video.readyState = system.readyState = 'live'; return display; },
+      getUserMedia:async options => { calls.micOptions = options; mic.readyState = 'live'; return microphoneStream; }
     }},
-    fetch:async (url, options) => { calls.requests.push({url, options}); return {ok:true, json:async () => calls.responses?.[url] || {}}; },
+    fetch:async (url, options) => {
+      calls.requests.push({url, options});
+      const response = typeof calls.responses === 'function' ? calls.responses(url, options) : calls.responses?.[url];
+      return {ok:true, json:async () => response || {}};
+    },
     setInterval(){}, setTimeout(){}, clearTimeout(){}, performance:{now:() => 0}, console
   };
   const source = fs.readFileSync(path.join(root, 'integrated-app.js'), 'utf8');
@@ -72,11 +76,14 @@ function harness({rate = 16000, echoCancellation = true} = {}) {
     globalThis.prepareAudioForTest = prepareAudio;
     globalThis.startEnrollmentForTest = startEnrollment;
     globalThis.finishEnrollmentForTest = finishEnrollment;
+    globalThis.finishInterviewForTest = finishInterview;
     globalThis.releaseAudioForTest = releaseAudio;
     globalThis.setModeForTest = value => mode = value;
     globalThis.setSessionForTest = value => sessionId = value;
     globalThis.resetSequenceForTest = () => sequence = 0;
     globalThis.pendingForTest = () => pending;
+    globalThis.rejectPendingForTest = () => pending = Promise.reject(new Error('audio upload failed'));
+    globalThis.modeForTest = () => mode;
     globalThis.renderForTest = render;
     globalThis.showNoticeForTest = message => showNotice(message);
   `, sandbox);
@@ -101,13 +108,12 @@ test('готовый отчёт из архива отображается и н
   assert.equal(h.element('report-body').hidden, false);
 });
 
-test('решение показывает оценку FRIDA отдельно от лексической поддержки', () => {
+test('говорящий показывается в области, где располагалась предварительная подсказка', () => {
   const h = harness();
-  h.sandbox.renderForTest({phase:'live', integration:{decision:{action:'ASK_FOLLOW_UP', reason:'needs_detail',
-    engine:'frida', coveragePercent:90, lexicalCoveragePercent:30, answerWords:8}}});
-  assert.match(h.element('decision').textContent, /оценка ответа 90%/);
-  assert.match(h.element('decision').textContent, /совпадение с эталоном 30%/);
-  assert.doesNotMatch(h.element('decision').textContent, /FRIDA|needs_detail|мс/);
+  h.sandbox.renderForTest({phase:'live', integration:{current_role:'Кандидат'}});
+  assert.equal(h.element('role').textContent, 'Кандидат');
+  assert.equal((html.match(/id="role"/g) || []).length, 1, 'индикатор роли отображается только один раз');
+  assert.doesNotMatch(html, /Предварительная подсказка|id="preview"|id="decision"/);
 });
 
 test('захват запрашивает AEC и подключает оба источника к контексту 16 кГц', async () => {
@@ -154,6 +160,54 @@ test('служебное состояние эхоподавления не по
   assert.equal(h.element('error').hidden, true);
   assert.equal(h.calls.resumed, true);
   h.sandbox.releaseAudioForTest();
+});
+
+test('три интервью подряд запускаются в одной вкладке, пока отчёт предыдущего ещё готовится', async () => {
+  const h = harness();
+  const ids = ['interview-1', 'interview-2', 'interview-3'];
+  let next = 0;
+  let active = '';
+  h.calls.responses = (url, options) => {
+    if (url === '/api/enrollment/start') {
+      active = ids[next++];
+      return {session_id:active, phase:'enrolling'};
+    }
+    if (url === '/api/enrollment/finish') return {session_id:active, phase:'live'};
+    if (url === '/api/finish') return {session_id:options.headers['X-Session-Id'], phase:'finished', integration:{report:null}};
+    return {};
+  };
+
+  for (const id of ids) {
+    await h.sandbox.startEnrollmentForTest();
+    assert.equal(h.sandbox.modeForTest(), 'enroll');
+    await h.sandbox.finishEnrollmentForTest();
+    assert.equal(h.sandbox.modeForTest(), 'live');
+    await h.sandbox.finishInterviewForTest();
+    assert.equal(h.sandbox.modeForTest(), 'done');
+    assert.match(h.element('report-state').textContent, /Завершаем обработку/,
+      'новая запись не должна ожидать готовности XLSX предыдущего интервью');
+    assert.equal(h.calls.requests.filter(call => call.url === '/api/finish').at(-1).options.headers['X-Session-Id'], id);
+  }
+
+  assert.equal(next, 3);
+  assert.equal(h.calls.requests.filter(call => call.url === '/api/enrollment/start').length, 3);
+  assert.equal(h.calls.stopped.length, 9, 'для каждой сессии устройства освобождаются и открываются заново');
+});
+
+test('сбой передачи аудиокадра не мешает отправить запрос завершения той же сессии', async () => {
+  const h = harness();
+  await h.sandbox.prepareAudioForTest();
+  h.sandbox.setSessionForTest('session-with-gap');
+  h.sandbox.setModeForTest('live');
+  h.calls.responses = {'/api/finish':{session_id:'session-with-gap', phase:'finished', integration:{report:null}}};
+  h.sandbox.rejectPendingForTest();
+  await h.sandbox.finishInterviewForTest();
+
+  const finish = h.calls.requests.find(call => call.url === '/api/finish');
+  assert.ok(finish, 'сервер получает команду сохранить принятый материал');
+  assert.equal(finish.options.headers['X-Session-Id'], 'session-with-gap');
+  assert.match(h.element('error').textContent, /Часть аудиоданных не удалось передать/);
+  assert.equal(h.sandbox.modeForTest(), 'done');
 });
 
 test('кадры эталона и пара каналов отправляются по порядку', async () => {
