@@ -43,12 +43,13 @@ public final class LiveSession implements AutoCloseable {
     /** Результат обработки блока для интерфейса и моста интеграции.
      *
      * @param role последняя подтверждённая роль
-     * @param audioSeconds длительность обработанного аудио
+     * @param audioSeconds позиция конца аудио, переданного модели
+     * @param settledSamples позиция в сэмплах, до которой выход модели прошёл окно стабилизации
      * @param segments опубликованные сегменты таймлайна
      * @param activeSegments предварительные сегменты, ожидающие подтверждения
      * @version 1.0.0
      */
-    public record Update(String role, double audioSeconds, List<Map<String, Object>> segments,
+    public record Update(String role, double audioSeconds, long settledSamples, List<Map<String, Object>> segments,
                   List<Map<String, Object>> activeSegments) {}
 
     private final NemotronStream diarizer;
@@ -158,11 +159,17 @@ public final class LiveSession implements AutoCloseable {
         for (NemotronStream.Segment segment : ordered) {
             String speaker = Integer.toString(segment.speaker);
             double start = Math.max(0, Math.max(segment.startTime, lastEnd.getOrDefault(speaker, 0.0)));
-            double end = Math.min(segment.endTime, fed);
-            if (end <= start + .01 || end > cutoff + .001) continue;
+            double reportedEnd = Math.min(segment.endTime, fed);
+            double end = Math.min(reportedEnd, cutoff);
+            if (end <= start + .01) continue;
+            // Длинная реплика может продолжаться. Проверяем её устойчивую часть по тем же
+            // голосовым порогам, чтобы не ждать окончания реплики ради первых слов.
+            boolean stillActive = end < reportedEnd - .001;
+            if (stillActive && end - start < OnlineRoles.MIN_STABLE_EVIDENCE_SECONDS) continue;
             float[] voice = audio.sliceTail(start, end, 15);
             Map<String, Object> row = modelCall("CAM++ classify", () ->
                     roles.classify(voice, 0, voice.length / (double) Pcm.RATE, speaker));
+            if (stillActive && "Не определено".equals(row.get("label"))) continue;
             row.put("start", Json.round(start, 3));
             row.put("end", Json.round(end, 3));
             row.put("duration", Json.round(end - start, 3));
@@ -214,7 +221,8 @@ public final class LiveSession implements AutoCloseable {
         double pushMs = (System.nanoTime() - pushStart) / 1e6;
         double processed = modelCall("Nemotron processedSeconds", diarizer::processedSeconds);
         List<NemotronStream.Segment> raw = modelCall("Nemotron segments", diarizer::segments);
-        List<Map<String, Object>> newRows = completed(raw, processed - settleSeconds, audioEnd);
+        double settled = Math.max(0, Math.min(audioEnd, processed - settleSeconds));
+        List<Map<String, Object>> newRows = completed(raw, settled, audioEnd);
         List<Map<String, Object>> active = activePreviews(raw, processed, audioEnd);
         double totalMs = (System.nanoTime() - pushStart) / 1e6;
         double wall = elapsed();
@@ -233,7 +241,7 @@ public final class LiveSession implements AutoCloseable {
         if (!active.isEmpty()) currentRole = String.valueOf(active.get(active.size() - 1).get("label"));
         else if (!newRows.isEmpty()) currentRole = String.valueOf(newRows.get(newRows.size() - 1).get("label"));
         else currentRole = "Ожидаем речь";
-        return new Update(currentRole, audioEnd, newRows, active);
+        return new Update(currentRole, audioEnd, Math.round(settled * Pcm.RATE), newRows, active);
     }
 
     /** Завершает диаризацию, сохраняет сводку сессии и закрывает ресурсы.

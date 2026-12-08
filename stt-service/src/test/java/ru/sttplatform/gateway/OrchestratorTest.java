@@ -73,11 +73,14 @@ class OrchestratorTest {
     @Test
     void live_whisper_accepts_only_confirmed_candidate_words() {
         var orchestrator = mock(Orchestrator.class, CALLS_REAL_METHODS);
+        ReflectionTestUtils.setField(orchestrator, "omittedAudioRanges",
+                List.of(new Orchestrator.SampleRange(2_000, 3_000)));
         ReflectionTestUtils.setField(orchestrator, "spans", List.of(
                 new Orchestrator.VoiceSpan(0, 16_000, "Кандидат", "candidate", false),
                 new Orchestrator.VoiceSpan(16_000, 32_000, "Интервьюер 2", "other", false),
                 new Orchestrator.VoiceSpan(32_000, 48_000, "Кандидат", "candidate", true)));
         assertTrue(Boolean.TRUE.equals(ReflectionTestUtils.invokeMethod(orchestrator, "confirmedCandidateWord", 100L, 1000L)));
+        assertFalse(Boolean.TRUE.equals(ReflectionTestUtils.invokeMethod(orchestrator, "confirmedCandidateWord", 2_500L, 2_900L)));
         assertFalse(Boolean.TRUE.equals(ReflectionTestUtils.invokeMethod(orchestrator, "confirmedCandidateWord", 17_000L, 18_000L)));
         assertFalse(Boolean.TRUE.equals(ReflectionTestUtils.invokeMethod(orchestrator, "confirmedCandidateWord", 33_000L, 34_000L)));
     }

@@ -16,7 +16,8 @@ import java.util.Map;
  * @version 1.0.0
  */
 public final class OnlineRoles {
-    private static final double MIN_STABLE_EVIDENCE_SECONDS = 2.5;
+    /** Минимум чистой речи для подтверждения роли по голосовому совпадению. */
+    public static final double MIN_STABLE_EVIDENCE_SECONDS = 2.5;
     private static final double MIN_NEW_GROUP_SECONDS = 2.5;
     /** Прототипы голоса одного интервьюера.
      *

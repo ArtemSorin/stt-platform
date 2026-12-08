@@ -193,7 +193,7 @@ class OrchestratorWhisperPipelineTest {
                         Map.of("start", 0.0, "end", .8, "label", "Кандидат", "source_speaker_id", "1"),
                         Map.of("start", .8, "end", 2.2, "label", "Интервьюер 1", "source_speaker_id", "2"),
                         Map.of("start", 2.2, "end", 3.0, "label", "Кандидат", "source_speaker_id", "1")),
-                        List.of(), 3.0, true);
+                        List.of(), 3.0, 48_000, true);
                 analyticsPeer.sendText(Json.write(Json.map("type", "decision", "sessionId", "role-gated",
                         "sequence", 2, "attemptId", 1, "answerId", 1, "action", "NEXT_QUESTION",
                         "audioSample", 48_000, "recognized", "кандидат кандидат")));

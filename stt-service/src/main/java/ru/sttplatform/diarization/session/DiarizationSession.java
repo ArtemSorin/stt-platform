@@ -477,6 +477,7 @@ public final class DiarizationSession {
         role = update.role();
         audioSeconds = update.audioSeconds();
         emit(Json.map("type", "diarization", "role", role, "audio_seconds", update.audioSeconds(),
+                "settled_samples", update.settledSamples(),
                 "segments", update.segments(), "active_segments", update.activeSegments()));
     }
 }

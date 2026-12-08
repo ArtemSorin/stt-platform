@@ -9,9 +9,12 @@ import ru.sttplatform.gateway.session.Orchestrator;
 import ru.sttplatform.stt.integration.IntegrationProperties;
 import ru.sttplatform.stt.whisper.WhisperClient;
 import ru.sttplatform.testsupport.MiniWsServer;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.UUID;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
@@ -46,16 +49,31 @@ class DeferredFinalizationPipelineTest {
                 var analyticsPeer = analytics.awaitConnection(0, 3000);
                 assertTrue(await(() -> orchestrator.status().get("question") != null, 3000));
                 orchestrator.questionAsked();
-                orchestrator.submitChannels(0, new byte[32000], new byte[32000]);
+                byte[] voice = new byte[32_000];
+                Arrays.fill(voice, (byte) 15);
+                for (int i = 0; i < 4; i++) orchestrator.submitChannels(i * 16_000L, voice, new byte[32_000]);
+                orchestrator.onDiarization(List.of(), List.of(), 4, 64_000, false);
+                assertEquals(List.of(Map.of("start_sample", 0L, "end_sample", 16_000L)),
+                        orchestrator.status().get("omitted_audio_ranges"));
                 analyticsPeer.sendText(Json.write(Json.map("type", "decision", "answerId", 1,
                         "sessionId", id, "sequence", sequence.getAndIncrement(), "attemptId", 1,
                         "audioSample", 16000, "recognized", "итоговый ответ")));
                 assertTrue(await(() -> orchestrator.status().get("decision") != null, 3000));
 
-                orchestrator.finish(1, List.of());
+                orchestrator.finish(4, List.of(
+                        Map.of("start", 0.0, "end", .5, "label", "Кандидат", "source_speaker_id", "candidate"),
+                        Map.of("start", .5, "end", .8, "label", "Кандидат", "source_speaker_id", "candidate"),
+                        Map.of("start", .8, "end", 1.0, "label", "Не определено", "source_speaker_id", "unknown")));
 
                 assertTrue(orchestrator.finalizationQueued(), "закрытый снимок передан в долговечную очередь");
                 verify(archive).enqueueFinalization(UUID.fromString(id));
+                var replay = Json.tree(Files.readString(dir.resolve("durable-handoff/archive-inputs.json")));
+                var roles = replay.path("roles");
+                assertEquals(2, roles.size());
+                assertEquals("Кандидат", roles.get(0).path("role").asText(),
+                        "архив получает роль, действительно подтверждённую после закрытия live-ответа");
+                assertEquals(12_800, roles.get(0).path("end").asLong());
+                assertEquals("Не определено", roles.get(1).path("role").asText());
             }
         }
     }

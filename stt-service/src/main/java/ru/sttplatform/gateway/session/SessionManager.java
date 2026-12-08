@@ -454,7 +454,7 @@ public class SessionManager {
                     "fallback_start_sample", event.path("start_sample").asLong(-1)));
         } else if ("diarization".equals(type)) {
             orchestrator.onDiarization(rows(event.path("segments")), rows(event.path("active_segments")),
-                    event.path("audio_seconds").asDouble(), false);
+                    event.path("audio_seconds").asDouble(), event.path("settled_samples").asLong(), false);
         } else if ("error".equals(type)) {
             String message = "Ошибка диаризации: " + event.path("message").asText("неизвестная ошибка");
             a.failure = message;

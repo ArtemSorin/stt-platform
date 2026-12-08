@@ -25,7 +25,7 @@ class DiarizationFallbackTest {
     void typed_live_model_failure_reports_one_fallback_and_preserves_a_sample_boundary(@TempDir Path root) throws Exception {
         var live = mock(LiveSession.class);
         when(live.process(any(), anyInt(), any()))
-                .thenReturn(new LiveSession.Update("Кандидат", .64, List.of(), List.of()))
+                .thenReturn(new LiveSession.Update("Кандидат", .64, 10_240, List.of(), List.of()))
                 .thenThrow(new DiarizationModelException("Nemotron push",
                         new IllegalStateException("test model refusal")));
         when(live.finishAfterModelFailure(any(), anyString())).thenReturn(Map.of());
@@ -109,7 +109,7 @@ class DiarizationFallbackTest {
                 assertTrue(continueProcessing.await(5, TimeUnit.SECONDS));
             }
             double end = (chunk.firstSample() + chunk.samples().length) / 16000.0;
-            return new LiveSession.Update("Ожидаем речь", end, List.of(), List.of());
+            return new LiveSession.Update("Ожидаем речь", end, Math.round(end * 16_000), List.of(), List.of());
         });
         when(live.finish(any(), anyBoolean())).thenReturn(Map.of());
         var session = newLiveSession(root, live, 4);

@@ -20,7 +20,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -165,9 +164,6 @@ class OrchestratorPipelineTest {
             try (var separate = new Orchestrator(dir.resolve("stalled"), separateStt.httpUrl(),
                     separateAnalytics.httpUrl(), "stalled", false,
                     new IntegrationProperties(null, null), null, false, "", true)) {
-                AtomicLong roleClock = new AtomicLong();
-                ReflectionTestUtils.setField(separate, "roleConfirmationClock",
-                        (java.util.function.LongSupplier) roleClock::get);
                 var peer = separateAnalytics.awaitConnection(0, 3000);
                 var sttPeer = separateStt.awaitConnection(0, 3000);
                 peer.sendText(Json.write(Json.map("type", "question", "sessionId", "stalled",
@@ -180,19 +176,31 @@ class OrchestratorPipelineTest {
                 assertTrue(await(() -> sttPeer.binaries.size() >= 40, 3000));
                 sttPeer.sendText(Json.write(Json.map("type", "final", "text", "ответ кандидата голос интервьюера",
                         "words", List.of(Json.map("word", "неопределённое", "start", .2, "end", .4),
+                                Json.map("word", "начало", "start", .7, "end", .8),
                                 Json.map("word", "ответ", "start", 1.2, "end", 1.4),
                                 Json.map("word", "кандидата", "start", 1.4, "end", 1.6)))));
                 assertTrue(await(() -> !frames.isEmpty(), 3000));
+                separate.onDiarization(List.of(), List.of(), 2.0, 16_000, false);
+                assertEquals(List.of(), separate.status().get("omitted_audio_ranges"),
+                        "время захвата не должно исчерпывать бюджет роли до накопления речи моделью");
+
+                var confirmed = List.<Map<String, Object>>of(
+                        Map.of("start", .64, "end", 2.0, "label", "Кандидат", "source_speaker_id", "1"));
+                separate.onDiarization(confirmed, List.of(), 2.0, 32_000, false);
+                assertFalse(frames.stream().anyMatch(frame -> frame.path("text").asText().contains("начало")),
+                        "слова за неопределённым участком не обходят порядок аудио");
+                for (int i = 40; i < 68; i++)
+                    separate.submitChannels(i * 800L, new byte[FRAME_BYTES], new byte[FRAME_BYTES]);
                 // Модель не успела подтвердить начальный 640-мс отрезок; следующий говорящий уже известен.
-                roleClock.set(641_000_000L);
-                separate.onDiarization(List.of(
-                        Map.of("start", 0.64, "end", 2.0, "label", "Кандидат", "source_speaker_id", "1")),
-                        List.of(), 3.0, false);
+                separate.onDiarization(List.of(), List.of(), 3.4, 51_200, false);
                 assertTrue(await(() -> frames.stream().anyMatch(frame -> "frame".equals(frame.path("type").asText())
                         && "SPEAKING".equals(frame.path("vadState").asText())), 3000),
                         "подтверждённая последующая речь не должна ждать конца интервью");
                 assertTrue(await(() -> frames.stream().filter(frame -> "frame".equals(frame.path("type").asText()))
-                        .anyMatch(frame -> frame.path("text").asText().contains("ответ кандидата")), 3000));
+                        .anyMatch(frame -> frame.path("text").asText().contains("начало ответ кандидата")), 3000));
+                separate.onDiarization(List.of(
+                        Map.of("start", 0.0, "end", .64, "label", "Кандидат", "source_speaker_id", "1")),
+                        List.of(), 3.4, 51_200, false);
                 assertFalse(frames.stream().filter(frame -> "frame".equals(frame.path("type").asText()))
                         .anyMatch(frame -> frame.path("text").asText().contains("неопределённое")),
                         "речь из уже пропущенного неопределённого интервала не попадает в ответ кандидата");
@@ -333,7 +341,7 @@ class OrchestratorPipelineTest {
                 separate.questionAsked();
                 // Эта подтверждённая роль получена до переполнения; последующий отказ не должен стирать её.
                 separate.onDiarization(List.of(Map.of("start", 0.0, "end", 0.5,
-                        "label", "Кандидат", "source_speaker_id", "candidate")), List.of(), 0.5, false);
+                        "label", "Кандидат", "source_speaker_id", "candidate")), List.of(), 0.5, 8_000, false);
                 var sttPeer = separateStt.awaitConnection(0, 3000);
                 for (int i = 0; i < 20; i++) separate.submitChannels(i * 800L, voiced(), new byte[FRAME_BYTES]);
                 sttPeer.sendText(Json.write(Json.map("type", "final", "text", "ответ кандидат резерв",
@@ -346,7 +354,7 @@ class OrchestratorPipelineTest {
                 separate.onDiarization(List.of(
                         Map.of("start", 0.0, "end", 1.0, "label", "Кандидат", "source_speaker_id", "candidate"),
                         Map.of("start", 0.5, "end", 1.0, "label", "Интервьюер 1", "source_speaker_id", "interviewer")),
-                        List.of(), 1.0, false);
+                        List.of(), 1.0, 16_000, false);
 
                 @SuppressWarnings("unchecked")
                 List<Map<String, Object>> words = (List<Map<String, Object>>) separate.status().get("timeline_words");
