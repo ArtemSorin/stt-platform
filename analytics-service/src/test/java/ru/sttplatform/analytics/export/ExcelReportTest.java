@@ -39,13 +39,19 @@ class ExcelReportTest {
         var strings = sharedStrings(parts);
         assertEquals("Первый\nУВ: Уточнение", value(sheet, "E2", strings));
         assertEquals("Второй", value(sheet, "E3", strings));
+        assertEquals(ItOneTestBank.entries().get(2).text(), value(sheet, "E4", strings));
         Element secondRow = (Element) sheet.getElementsByTagNameNS(MAIN_NS, "row").item(2);
         assertEquals("3", secondRow.getAttribute("r"));
         assertFalse("1".equals(secondRow.getAttribute("hidden")));
-        assertEquals("", value(sheet, "E4", strings));
         assertTrue(value(sheet, "I2", strings).contains("Ответ уточнения"));
         assertFalse(value(sheet, "I2", strings).contains("Ответ второй"));
         assertTrue(value(sheet, "I3", strings).contains("Ответ второй"));
+        assertTrue(value(sheet, "I4", strings).contains("Не задан"));
+        assertEquals("", value(sheet, "F4", strings));
+        List<String> visibleQuestions = new ArrayList<>();
+        for (var binding : ItOneReportLayout.load().bindings())
+            visibleQuestions.add(value(sheet, "E" + binding.row(), strings));
+        assertEquals(50, visibleQuestions.stream().filter(text -> !text.isBlank()).count());
     }
     @Test
     void summary_follows_the_asked_mandatory_question_to_its_actual_row() throws Exception {
@@ -60,9 +66,14 @@ class ExcelReportTest {
         assertEquals("5", value(summary, "G22", strings));
         assertTrue(formulas(parts).get("xl/worksheets/sheet1.xml!C22").contains("E2"));
         assertTrue(formulas(parts).get("xl/worksheets/sheet1.xml!G22").contains("F2"));
-        assertEquals("", value(summary, "C23", strings));
+        assertEquals(ItOneTestBank.entries().get(17).text(), value(summary, "C23", strings));
+        assertEquals("Не входил в план", value(summary, "G23", strings));
         assertEquals("5", value(summary, "G13", strings));
-        assertEquals("0", value(summary, "G12", strings));
+        assertEquals("", value(summary, "G12", strings));
+        assertEquals("", value(summary, "C17", strings));
+        assertEquals("", value(summary, "C18", strings));
+        assertEquals("\"\"", formulas(parts).get("xl/worksheets/sheet1.xml!C17"));
+        assertEquals("\"\"", formulas(parts).get("xl/worksheets/sheet1.xml!C18"));
         assertEquals("Java и основы ООП", value(summary, "C12", strings));
         assertEquals("Java-платформа, параллелизм и качество", value(summary, "C13", strings));
         assertTrue(formulas(parts).get("xl/worksheets/sheet1.xml!C13").contains("Java-платформа"));
@@ -80,10 +91,116 @@ class ExcelReportTest {
         var parts = unzip(ItOneReportTemplate.build(strong, asked, answers));
         var sheet = parse(parts.get("xl/worksheets/sheet2.xml"));
         var strings = sharedStrings(parts);
-        assertEquals("5", value(sheet, "F2", strings));
-        assertNotEquals(value(sheet, "F2", strings), value(sheet, "F3", strings));
+        assertEquals("1", value(sheet, "F2", strings));
         assertTrue(value(sheet, "I2", strings).contains("Первый ответ"));
-        assertTrue(value(sheet, "I3", strings).contains("Второй ответ"));
+        assertTrue(value(sheet, "I2", strings).contains("Второй ответ"));
+        assertEquals(ItOneTestBank.entries().get(1).text(), value(sheet, "E3", strings));
+    }
+
+    @Test
+    void asked_projection_puts_q002_after_q001_and_keeps_every_unasked_bank_question_visible() throws Exception {
+        var base = ItOneTestBank.details(1.0);
+        var details = withAnsweredQuestion(base, "Q002", base.questions().get(0));
+        var asked = List.of(
+                new AskedQuestion(1, "Q001", null, "Что такое JVM, JRE и JDK?", null, 2L, 10),
+                new AskedQuestion(2, "Q001", "F1", "Какой результат компиляции?", null, 3L, 20),
+                new AskedQuestion(3, "Q002", null, "Чем отличаются примитивные типы от ссылочных?", null, 4L, 30));
+        var answers = List.of(new OccurrenceAnswer(1, "Ответ про JVM", base.questions().get(0)),
+                new OccurrenceAnswer(2, "Ответ на уточнение", base.questions().get(0)),
+                new OccurrenceAnswer(3, "Примитив хранит значение, ссылка указывает на объект.", base.questions().get(0)));
+
+        var parts = unzip(ItOneReportTemplate.build(details, asked, answers));
+        var sheet = parse(parts.get("xl/worksheets/sheet2.xml"));
+        var strings = sharedStrings(parts);
+        var slots = ItOneReportLayout.load().bindings().stream().map(ItOneReportLayout.RowBinding::row).sorted().toList();
+        assertEquals("Что такое JVM, JRE и JDK?\nУВ: Какой результат компиляции?", value(sheet, "E" + slots.get(0), strings));
+        assertEquals("Чем отличаются примитивные типы от ссылочных?", value(sheet, "E" + slots.get(1), strings));
+        assertEquals("5", value(sheet, "F" + slots.get(1), strings));
+        assertTrue(value(sheet, "I" + slots.get(0), strings).contains("Ответ на уточнение"));
+        assertEquals(ItOneTestBank.entries().get(2).text(), value(sheet, "E" + slots.get(2), strings));
+        List<String> visibleQuestions = new ArrayList<>();
+        for (int row : slots) visibleQuestions.add(value(sheet, "E" + row, strings));
+        assertEquals(50, visibleQuestions.stream().filter(text -> !text.isBlank()).count());
+        assertEquals(50, visibleQuestions.stream().distinct().count());
+        assertTrue(value(sheet, "I" + slots.get(3), strings).contains("Не задан"));
+        assertEquals("", value(sheet, "F" + slots.get(3), strings));
+    }
+
+    @Test
+    void q002_not_reached_is_in_the_bank_tail_without_answer_or_score() throws Exception {
+        var details = ItOneTestBank.details(1.0);
+        var asked = List.of(new AskedQuestion(1, "Q001", null, "Что такое JVM, JRE и JDK?", null, 2L, 10));
+        var answers = List.of(new OccurrenceAnswer(1, "Ответ про виртуальную машину"));
+
+        var parts = unzip(ItOneReportTemplate.build(details, asked, answers));
+        var sheet = parse(parts.get("xl/worksheets/sheet2.xml"));
+        var strings = sharedStrings(parts);
+        assertEquals("Чем отличаются примитивные типы от ссылочных?", value(sheet, "E3", strings));
+        assertTrue(value(sheet, "I3", strings).contains("Не задан"));
+        assertEquals("", value(sheet, "F3", strings));
+    }
+
+    @Test
+    void confirmed_question_without_an_answer_is_marked_without_numeric_grade() throws Exception {
+        var details = ItOneTestBank.details(1.0);
+        var asked = List.of(new AskedQuestion(1, "Q002", null,
+                "Чем отличаются примитивные типы от ссылочных?", null, 2L, 10));
+
+        var parts = unzip(ItOneReportTemplate.build(details, asked, List.of(new OccurrenceAnswer(1, " "))));
+        var sheet = parse(parts.get("xl/worksheets/sheet2.xml"));
+        var strings = sharedStrings(parts);
+        assertEquals("Чем отличаются примитивные типы от ссылочных?", value(sheet, "E2", strings));
+        assertTrue(value(sheet, "I2", strings).contains("Без ответа"));
+        assertEquals("", value(sheet, "F2", strings));
+    }
+
+    @Test
+    void duplicate_text_with_different_question_ids_keeps_two_report_rows() throws Exception {
+        var base = ItOneTestBank.details(1.0);
+        String repeatedText = base.reportQuestions().get(0).question();
+        var questions = base.reportQuestions().stream().map(question -> question.questionId().equals("Q002")
+                ? new InterviewDetails.ReportQuestion(question.questionId(), question.level(), question.topic(),
+                repeatedText, question.reference(), question.criteria(), question.followUps(), question.answerState(), question.result())
+                : question).toList();
+        var details = copyWithReportQuestions(base, questions);
+        var asked = List.of(new AskedQuestion(1, "Q001", null, repeatedText, null, 2L, 10),
+                new AskedQuestion(2, "Q002", null, repeatedText, null, 3L, 20));
+
+        var parts = unzip(ItOneReportTemplate.build(details, asked, List.of()));
+        var sheet = parse(parts.get("xl/worksheets/sheet2.xml"));
+        var strings = sharedStrings(parts);
+        assertEquals(repeatedText, value(sheet, "E2", strings));
+        assertEquals(repeatedText, value(sheet, "E3", strings));
+        assertEquals(ItOneTestBank.entries().get(2).text(), value(sheet, "E4", strings));
+    }
+
+    @Test
+    void new_journal_export_preserves_template_structure_and_calculates_topic_averages_by_question_id() throws Exception {
+        var base = ItOneTestBank.details(1.0);
+        var weak = ItOneTestBank.details(0.0);
+        var details = withAnsweredQuestion(base, "Q002", weak.questions().get(0));
+        var asked = List.of(new AskedQuestion(1, "Q013", null, "Что такое многопоточность?", null, 2L, 10),
+                new AskedQuestion(2, "Q002", null, "Чем отличаются примитивные типы от ссылочных?", null, 3L, 20));
+        var answers = List.of(new OccurrenceAnswer(1, "Ответ", base.questions().get(0)),
+                new OccurrenceAnswer(2, "Ответ", weak.questions().get(0)));
+        var original = unzip(resource("report/it-one-template.xlsx"));
+        var parts = unzip(ItOneReportTemplate.build(details, asked, answers));
+        var summary = parse(parts.get("xl/worksheets/sheet1.xml"));
+        var sheet = parse(parts.get("xl/worksheets/sheet2.xml"));
+        var strings = sharedStrings(parts);
+
+        assertEquals(original.keySet(), parts.keySet());
+        assertEquals(styles(original), styles(parts));
+        assertEquals(coordinates(original), coordinates(parts));
+        assertEquals(templateFeatures(original), templateFeatures(parts));
+        assertEquals("Что такое многопоточность?", value(sheet, "E2", strings));
+        assertEquals("Чем отличаются примитивные типы от ссылочных?", value(sheet, "E3", strings));
+        assertEquals("5", value(sheet, "F2", strings));
+        assertEquals("1", value(sheet, "F3", strings));
+        assertEquals("5", value(summary, "G13", strings));
+        assertEquals("1", value(summary, "G12", strings));
+        assertTrue(formulas(parts).get("xl/worksheets/sheet2.xml!F10").contains("G4"));
+        assertTrue(formulas(parts).get("xl/worksheets/sheet2.xml!F31").contains("G2"));
     }
     @Test
     void oversized_question_is_rejected_instead_of_silently_truncated() throws Exception {
