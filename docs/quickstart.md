@@ -16,7 +16,7 @@
 Откройте Windows PowerShell 5.1. PowerShell 7 тоже поддерживается.
 
 ```powershell
-git clone -b refactor/add-fisrt-containerization https://github.com/ArtemSorin/stt-platform.git
+git clone -b refactor/report-at-the-end https://github.com/ArtemSorin/stt-platform.git
 Set-Location stt-platform
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-pilot.ps1
 ```
@@ -25,13 +25,24 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-pilot.ps1
 
 ## FRIDA на другом Windows-ноутбуке
 
-Оба компьютера должны видеть друг друга в доверенной локальной сети. На втором ноутбуке запустите Docker Desktop с Linux-контейнерами и откройте Windows PowerShell **от имени администратора**. Затем выполните одну команду:
+Оба компьютера должны видеть друг друга в доверенной локальной сети. На втором ноутбуке запустите Docker Desktop с Linux-контейнерами и откройте Windows PowerShell **от имени администратора**. Клонируйте ту же ветку, что и на основном ноутбуке:
 
 ```powershell
-irm 'https://raw.githubusercontent.com/ArtemSorin/stt-platform/refactor/add-fisrt-containerization/scripts/start-remote-frida.ps1' | iex
+git clone -b refactor/report-at-the-end https://github.com/ArtemSorin/stt-platform.git
+Set-Location stt-platform
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-remote-frida.ps1
 ```
 
-Скрипт собирает CPU ONNX-контейнер через Git-контекст Docker, загружает модель в постоянный том, ждёт её прогрева и выводит IPv4-адреса. Git на втором ноутбуке не требуется. Он добавляет правило TCP 9100 только для локальной подсети и частного профиля брандмауэра Windows; если Wi-Fi отмечен как общедоступный, сначала установите ему тип «Частная сеть» только в доверенной сети. Повторный запуск использует существующий контейнер и модель.
+Скрипт проверяет чистое состояние ветки, собирает CPU ONNX-контейнер из этого checkout, запускает его с `JUDGE_THREADS=4`, сохраняет модель в томе `stt-remote-frida-models`, ждёт прогрева и выводит IPv4-адреса. Он добавляет правило TCP 9100 только для локальной подсети и частного профиля брандмауэра Windows; если Wi-Fi отмечен как общедоступный, сначала установите ему тип «Частная сеть» только в доверенной сети. Контейнер содержит SHA собранной ревизии.
+
+Для повторного запуска той же версии выполните команду скрипта ещё раз. При обновлении на втором ноутбуке сначала fast-forward-обновите ветку, затем запустите скрипт:
+
+```powershell
+git pull --ff-only origin refactor/report-at-the-end
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-remote-frida.ps1
+```
+
+Скрипт пересоздаёт только принадлежащий ему контейнер, если изменились SHA или настройки потоков. Том модели он не удаляет. Проверьте конфигурацию командой `docker exec stt-platform-remote-frida printenv JUDGE_THREADS`; ожидается `4`.
 
 На основном ноутбуке из корня проекта укажите IPv4 второго ноутбука и запустите стенд:
 
@@ -50,7 +61,7 @@ $env:REMOTE_FRIDA_URL='http://192.168.1.25:9100'; powershell -NoProfile -Executi
 Запустите Docker Desktop и откройте Terminal:
 
 ```sh
-git clone -b refactor/add-fisrt-containerization https://github.com/ArtemSorin/stt-platform.git
+git clone -b refactor/report-at-the-end https://github.com/ArtemSorin/stt-platform.git
 cd stt-platform
 sh ./scripts/start-pilot.sh
 ```
@@ -62,7 +73,7 @@ sh ./scripts/start-pilot.sh
 Убедитесь, что Docker Engine запущен и текущий пользователь может выполнять `docker` из своего терминала:
 
 ```sh
-git clone -b refactor/add-fisrt-containerization https://github.com/ArtemSorin/stt-platform.git
+git clone -b refactor/report-at-the-end https://github.com/ArtemSorin/stt-platform.git
 cd stt-platform
 sh ./scripts/start-pilot.sh
 ```

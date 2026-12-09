@@ -179,6 +179,8 @@ jobs:
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-start-pilot.ps1
           pwsh -NoProfile -File scripts/test-start-pilot.ps1
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-start-remote-frida.ps1
+          pwsh -NoProfile -File scripts/test-start-remote-frida.ps1
 
       - name: Maven tests and package both services
         run: mvn --batch-mode --no-transfer-progress verify
