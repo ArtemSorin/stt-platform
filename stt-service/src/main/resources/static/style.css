@@ -113,10 +113,14 @@ a.button-link,.report-download{display:inline-flex;align-items:center;gap:8px;pa
 @media(max-width:560px){main{padding:12px 12px 40px}.site-top{align-items:flex-start;flex-direction:column}.hero-main{padding:32px 26px;min-height:340px}.hero-art{min-height:230px}.panel{padding:25px 18px;border-radius:24px}.card{padding:20px;border-radius:20px}.report-scores{grid-template-columns:1fr 1fr}.buttons button{width:100%}.bar{align-items:stretch}.bar>*{width:100%}.nav-links{width:100%}.nav-links a,.nav-links span{padding:8px 11px}}
 
 /* Расположение настроек озвучивания и вопроса на экране интервью. */
-.status-content{display:grid;grid-template-columns:1fr 1fr;gap:32px;align-items:start}
-.voice-settings{min-width:0}
-.voice-settings .controls{display:flex;flex-direction:column;align-items:stretch;margin:8px 0}
-.voice-settings select{max-width:100%}
+.status-content{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:32px;align-items:start}
+.voice-settings{min-width:0;font-size:14px;line-height:1.35}
+.voice-settings .controls{display:grid;grid-template-columns:1fr 1fr;gap:8px 12px;align-items:end;margin:0}
+.voice-settings .controls label:first-child{grid-column:1/-1}
+.voice-settings .controls label{min-width:0;gap:5px}
+.voice-settings select{width:100%;max-width:100%;padding:8px 10px;font-size:14px}
+.voice-settings input[type=range]{width:90px;max-width:100%}
+.voice-settings .hint{font-size:13px;line-height:1.35;margin:7px 0 0}
 .interview-question{font-size:clamp(22px,2.2vw,32px);line-height:1.25;overflow-wrap:anywhere;min-height:180px}
 .question-meta{font-size:1.1rem;margin:0 0 16px}
 @media(max-width:900px){.status-content{grid-template-columns:1fr;gap:12px}}
