@@ -76,4 +76,18 @@ class FinalTranscriptBuilderTest {
             assertEquals(6, new FinalTranscriptBuilder().build(audio, words, List.of(), false).size());
         }
     }
+
+    @Test void authorized_fallback_words_keep_an_explicit_unconfirmed_role_status() throws Exception {
+        try (var audio = new InterviewAudioSpool(directory, "fallback", true)) {
+            audio.append(0, new byte[32_000], new byte[32_000]);
+            audio.seal(16_000);
+            var fallback = new FinalTranscriptBuilder.SpeakerSpan(0, 16_000, "Кандидат", "fallback", true);
+
+            var result = new FinalTranscriptBuilder().build(audio, List.of(word(0, "ответ", .1, .3)),
+                    List.of(fallback), false);
+
+            assertEquals("Кандидат", result.get(0).get("role"));
+            assertEquals("fallback", result.get(0).get("role_status"));
+        }
+    }
 }

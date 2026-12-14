@@ -7,6 +7,7 @@ import ru.sttplatform.common.audio.Pcm;
 import ru.sttplatform.common.archive.ArchiveQueue;
 import ru.sttplatform.common.json.Json;
 import ru.sttplatform.common.ws.WsPeer;
+import ru.sttplatform.diarization.roles.OnlineRoles;
 import ru.sttplatform.stt.integration.EndpointDetector;
 import ru.sttplatform.stt.integration.IntegrationProperties;
 import ru.sttplatform.stt.whisper.WhisperClient;
@@ -93,13 +94,12 @@ public final class Orchestrator implements AutoCloseable {
         } catch (Exception error) { log.warn("Исходная запись оставлена на диске: {}", error.toString()); }
     }
     private static final int RATE = Pcm.RATE;
-    private static final int HOLD_SAMPLES = RATE;
-    // Длинная непрерывная речь может получить окончательную роль только после паузы.
+    // Жёсткий предел защищает память; рабочее ожидание роли задаётся отдельно и существенно короче.
     private static final int MAX_UNCONFIRMED_SAMPLES = 120 * RATE;
-    private static final int MAX_LIVE_GATE_DELAY_SAMPLES = 8 * RATE;
+    private static final long ROLE_EVIDENCE_SAMPLES = Math.round(OnlineRoles.MIN_STABLE_EVIDENCE_SECONDS * RATE);
     private static final double VOICE_RMS_FLOOR = 250;
     private static final byte[] END = new byte[0];
-    /** Блок смешанного аудио с позицией первого сэмпла.
+    /** Блок системного или смешанного аудио с позицией первого сэмпла.
      *
      * @version 1.0.0
      */
@@ -128,7 +128,7 @@ public final class Orchestrator implements AutoCloseable {
     private final ArrayDeque<AudioBlock> audio = new ArrayDeque<>();
     private final List<VoiceSpan> spans = new ArrayList<>();
     private final List<SampleRange> testCandidateEnabledRanges = new ArrayList<>();
-    private final List<SampleRange> unconfirmedAudioRanges = new ArrayList<>();
+    private final List<SampleRange> omittedAudioRanges = new ArrayList<>();
     private final Map<String, PendingSpan> pendingSpans = new HashMap<>();
     private final Map<String, Integer> activePreviewVotes = new HashMap<>();
     private final Map<String, String> activePreviewLabels = new HashMap<>();
@@ -185,6 +185,8 @@ public final class Orchestrator implements AutoCloseable {
     private long expectedAnalyticsSequence = 1;
     private long nextAttemptId;
     private volatile long currentAttemptId;
+    /** Последнее подтверждённое событие вопроса для безопасного повтора браузерного запроса. */
+    private Object confirmedQuestionSequence;
     private final Thread sttWorker;
     private final ThreadPoolExecutor liveWhisperExecutor;
     private final Map<Long, LiveWhisperChunks> liveByStart = new ConcurrentHashMap<>();
@@ -203,6 +205,7 @@ public final class Orchestrator implements AutoCloseable {
     private volatile int lastWhisperAnswerId;
     private final Thread cpuSampler;
     private long capturedSamples, gatedSamples, lastCapturedNanos, lastCandidateEnd;
+    private long liveWhisperNextSample;
     private long readySample, answerStartSample;
     private long questionAvailableNanos;
     private Map<String, Object> pendingQuestion;
@@ -216,7 +219,7 @@ public final class Orchestrator implements AutoCloseable {
     private volatile boolean transcriptFallback;
     private volatile String currentRole = "Ожидаем речь";
     private boolean diarizationFallback;
-    private boolean temporaryRoleFallback;
+    private String diarizationFallbackReason;
     private long fallbackStartSample = Long.MAX_VALUE;
     private final StringBuilder mixedTranscript = new StringBuilder();
     private volatile Map<String, Object> question, decision, refined, preview, finalReport;
@@ -424,7 +427,10 @@ public final class Orchestrator implements AutoCloseable {
                 event.put("attemptId", currentAttemptId);
                 journal("ready", event.get("audioStartSample") instanceof Number n ? n.longValue() : capturedSamples,
                         Json.map("attemptId", currentAttemptId, "questionId", question == null ? null : question.get("questionId"),
-                                "followUpId", question == null ? null : question.get("followUpId")));
+                                "followUpId", question == null ? null : question.get("followUpId"),
+                                "questionText", question == null ? null : question.get("text"),
+                                "spokenText", question == null ? null : question.get("spoken"),
+                                "questionSequence", question == null ? null : question.get("sequence")));
                 if (event.get("audioStartSample") instanceof Number start) {
                     LiveWhisperChunks attempt = liveByStart.remove(start.longValue());
                     if (attempt != null) liveByAttempt.put(currentAttemptId, attempt);
@@ -454,20 +460,39 @@ public final class Orchestrator implements AutoCloseable {
         return thread;
     }
 
-    /**
-     * Передаёт VAD только подтверждённую речь кандидата. Текст берётся из единственного
-     * системного Vosk, уже размеченного диаризацией, поэтому аудио не распознаётся повторно.
-     */
-    private void observeCandidateAudio(long firstSample, byte[] pcm) {
-        for (int from = 0; from < pcm.length; from += 1600) {
-            int size = Math.min(1600, pcm.length - from);
-            byte[] frame = java.util.Arrays.copyOfRange(pcm, from, from + size);
+    /** Передаёт VAD только подтверждённые кадры кандидата либо участок разрешённого резерва. */
+    private void observeCandidateAudio(long firstSample, byte[] source, byte[] gated) {
+        if (!answerArmed) return;
+        for (int from = 0; from < gated.length; from += 1600) {
+            int size = Math.min(1600, gated.length - from);
             long first = firstSample + from / 2L;
-            long end = first + frame.length / 2L;
-            String text = candidateText();
+            long end = first + size / 2L;
+            if (end <= answerStartSample) continue;
+            byte[] rawFrame = java.util.Arrays.copyOfRange(source, from, from + size);
+            byte[] frame = java.util.Arrays.copyOfRange(gated, from, from + size);
+            boolean inReserve = diarizationFallback && end > fallbackStartSample;
+            boolean candidate = overlapsRole(first, end, "Кандидат");
+            boolean other = overlapsOtherRole(first, end);
+            // Только цифровая тишина безопасна без роли: тихая чужая речь не должна завершить ответ.
+            boolean confirmedSilence = rms(rawFrame) == 0 && !other;
+            if (!testMode && !inReserve && !(candidate && !other) && !confirmedSilence) continue;
+            int beforeAnswer = (int) Math.min(frame.length, Math.max(0, answerStartSample - first) * 2);
+            java.util.Arrays.fill(frame, 0, beforeAnswer, (byte) 0);
+            String text = wordsText(candidateWords(end));
             candidateDetector.onFrame(frame, frame.length, wordCount(text), endsWithConnector(text));
             sendCandidateFrame("snapshot", text, frame.length / 2, rms(frame), first, end);
         }
+    }
+
+    private boolean overlapsRole(long start, long end, String label) {
+        return spans.stream().anyMatch(span -> !span.preliminary() && label.equals(span.label())
+                && Math.min(end, span.end()) > Math.max(start, span.start()));
+    }
+
+    private boolean overlapsOtherRole(long start, long end) {
+        return spans.stream().anyMatch(span -> !span.preliminary() && isSpeakerRole(span.label())
+                && !"Кандидат".equals(span.label())
+                && Math.min(end, span.end()) > Math.max(start, span.start()));
     }
 
     /** Отправляет аналитике снимок текста и состояние VAD без нового вызова Vosk. */
@@ -536,74 +561,138 @@ public final class Orchestrator implements AutoCloseable {
             // В тестовом режиме диапазон ответа расширился: ранее полученные слова могут стать его частью.
             publishCandidateTextSnapshot();
         }
-        if (answerArmed && activeLiveWhisper != null)
-            activeLiveWhisper.append(firstSample, candidateEnabled ? block : new byte[block.length]);
         if (recordMono && audioSpool != null) audioSpool.append(firstSample, block, null);
         maxSttQueueDepth = Math.max(maxSttQueueDepth, sttQueue.size());
         systemFrames++;
         capturedSamples += block.length / 2;
         lastCapturedNanos = System.nanoTime();
         if (testMode || diarizationFallback) {
-            // В тестовом сценарии весь сигнал считается речью кандидата: референс и роли не нужны.
-            observeCandidateAudio(firstSample, candidateEnabled ? block : new byte[block.length]);
+            byte[] candidateBlock = diarizationFallback ? candidateAudio(firstSample, block)
+                    : candidateEnabled ? block.clone() : new byte[block.length];
+            observeCandidateAudio(firstSample, block, candidateBlock);
+            appendLiveWhisper(firstSample, candidateEnabled ? candidateBlock : new byte[block.length]);
             gatedSamples = firstSample + block.length / 2L;
             return;
         }
         audio.addLast(new AudioBlock(firstSample, block));
-        releaseOverdueAudio();
+        expirePendingAudio();
     }
 
-    /** Ограничивает задержку, не отключая работающую диаризацию и не переупорядочивая звук. */
-    private void releaseOverdueAudio() {
-        if (!answerArmed) return;
-        boolean releasedUnconfirmed = false;
-        while (!audio.isEmpty() && capturedSamples - Math.max(audio.peekFirst().first(), answerStartSample)
-                >= MAX_LIVE_GATE_DELAY_SAMPLES) {
-            AudioBlock block = audio.removeFirst();
-            long start = Math.max(block.first(), answerStartSample);
-            boolean unconfirmed = block.end() > start && awaitsVoiceRole(block.first(), block.mixed(), spans);
-            if (unconfirmed) {
-                releasedUnconfirmed = true;
-                int last = unconfirmedAudioRanges.size() - 1;
-                if (last >= 0 && unconfirmedAudioRanges.get(last).end() == start) {
-                    SampleRange previous = unconfirmedAudioRanges.get(last);
-                    unconfirmedAudioRanges.set(last, new SampleRange(previous.start(), block.end()));
-                } else unconfirmedAudioRanges.add(new SampleRange(start, block.end()));
-            }
-            byte[] pcm = unconfirmed ? block.mixed().clone()
-                    : gateCandidateAudio(block.first(), block.mixed(), spans, answerStartSample, separateChannels);
-            if (unconfirmed) {
-                int beforeAnswer = (int) Math.min(pcm.length, Math.max(0, answerStartSample - block.first()) * 2);
-                java.util.Arrays.fill(pcm, 0, beforeAnswer, (byte) 0);
-            }
-            observeCandidateAudio(block.first(), pcm);
-            gatedSamples = block.end();
-            if (unconfirmed && !temporaryRoleFallback) {
-                temporaryRoleFallback = true;
-                candidateWarning = "Часть системного звука обработана без подтверждения роли; возможны другие голоса.";
-                logQuietly(Json.map("type", "diarization_temporary_fallback", "start_sample", start));
-            }
+    private byte[] candidateAudio(long firstSample, byte[] source) {
+        byte[] gated = gateCandidateAudio(firstSample, source, spans, answerStartSample, separateChannels);
+        if (diarizationFallback) {
+            long end = firstSample + source.length / 2L;
+            long left = Math.max(firstSample, fallbackStartSample);
+            if (end > left) System.arraycopy(source, (int) ((left - firstSample) * 2), gated,
+                    (int) ((left - firstSample) * 2), (int) ((end - left) * 2));
         }
-        if (releasedUnconfirmed) publishCandidateTextSnapshot();
+        long end = firstSample + source.length / 2L;
+        long beforeAnswer = Math.min(end, answerStartSample);
+        if (beforeAnswer > firstSample)
+            java.util.Arrays.fill(gated, 0, (int) ((beforeAnswer - firstSample) * 2), (byte) 0);
+        return gated;
     }
 
-    /** Продолжает оценку по системному каналу, когда live-диаризация недоступна. */
-    public synchronized void enableDiarizationFallback() {
+    private void appendLiveWhisper(long firstSample, byte[] pcm) {
+        if (!answerArmed || activeLiveWhisper == null) return;
+        long end = firstSample + pcm.length / 2L;
+        long start = Math.max(firstSample, answerStartSample);
+        if (end <= start) return;
+        if (start > liveWhisperNextSample) skipLiveWhisper(liveWhisperNextSample, start);
+        if (end <= liveWhisperNextSample) return;
+        start = Math.max(start, liveWhisperNextSample);
+        int from = (int) ((start - firstSample) * 2);
+        byte[] accepted = java.util.Arrays.copyOfRange(pcm, from, pcm.length);
+        if (allZero(accepted)) {
+            skipLiveWhisper(start, end);
+            return;
+        }
+        activeLiveWhisper.append(start, accepted);
+        liveWhisperNextSample = end;
+    }
+
+    private void skipLiveWhisper(long first, long end) {
+        if (!answerArmed || activeLiveWhisper == null || end <= first) return;
+        if (first < liveWhisperNextSample) first = liveWhisperNextSample;
+        if (end <= first) return;
+        activeLiveWhisper.skip(first, end);
+        liveWhisperNextSample = end;
+    }
+
+    private static boolean allZero(byte[] pcm) {
+        for (byte sample : pcm) if (sample != 0) return false;
+        return true;
+    }
+
+    private void releaseRoleGatedBlock(AudioBlock block) {
+        byte[] gated = candidateAudio(block.first(), block.mixed());
+        observeCandidateAudio(block.first(), block.mixed(), gated);
+        appendLiveWhisper(block.first(), gated);
+        gatedSamples = Math.max(gatedSamples, block.end());
+    }
+
+    private void markOmittedAudio(long first, long end, String reason) {
+        long start = Math.max(first, answerStartSample);
+        if (end <= start) return;
+        int last = omittedAudioRanges.size() - 1;
+        if (last >= 0 && omittedAudioRanges.get(last).end() >= start) {
+            SampleRange previous = omittedAudioRanges.get(last);
+            omittedAudioRanges.set(last, new SampleRange(previous.start(), Math.max(previous.end(), end)));
+        } else omittedAudioRanges.add(new SampleRange(start, end));
+        candidateWarning = "Часть ответа пропущена в live-анализе: роль не была подтверждена вовремя; исходная запись сохранена.";
+        skipLiveWhisper(first, end);
+        // Результат диаризации, пришедший после истечения срока, не должен менять уже принятое решение о пропуске.
+        reviseRoles();
+        logQuietly(Json.map("type", "candidate_audio_gap", "reason", reason,
+                "start_sample", start, "end_sample", end));
+    }
+
+    /** Ограничивает буфер ожидания роли; истёкший звук становится пробелом, но остаётся в записи. */
+    private void expirePendingAudio() {
+        while (!audio.isEmpty()) {
+            AudioBlock block = audio.peekFirst();
+            long ageStart = answerArmed ? Math.max(block.first(), answerStartSample) : block.first();
+            if (capturedSamples - ageStart < MAX_UNCONFIRMED_SAMPLES) break;
+            audio.removeFirst();
+            if (answerArmed && block.end() > answerStartSample
+                    && awaitsVoiceRole(block.first(), block.mixed(), spans)) {
+                markOmittedAudio(block.first(), block.end(), "role_confirmation_timeout");
+                gatedSamples = Math.max(gatedSamples, block.end());
+            } else releaseRoleGatedBlock(block);
+        }
+    }
+
+    /** Включает резерв только по отказу модели или переполнению её ограниченной очереди.
+     * Уже принятые кадры могут завершить обработку после перехода, поэтому их роли сохраняются
+     * только до этой границы.
+     * @param reason {@code model_failure} или {@code queue_overflow}
+     * @param startSample первая позиция, для которой системный канал допускается в оценку ответа
+     * @throws IllegalArgumentException если причина не разрешена или граница ещё не захвачена
+     */
+    public synchronized void enableDiarizationFallback(String reason, long startSample) {
         if (diarizationFallback || closed || finishing) return;
+        if (!Set.of("model_failure", "queue_overflow").contains(reason))
+            throw new IllegalArgumentException("Причина резерва диаризации не подтверждена.");
+        if (startSample < 0 || startSample > capturedSamples)
+            throw new IllegalArgumentException("Граница резерва выходит за принятую шкалу аудио.");
         diarizationFallback = true;
-        fallbackStartSample = audio.isEmpty() ? capturedSamples : audio.peekFirst().first();
-        candidateWarning = "Диаризация остановлена: системный звук считается ответом кандидата и может содержать другие голоса.";
+        diarizationFallbackReason = reason;
+        fallbackStartSample = startSample;
+        candidateWarning = "Резерв диаризации: " + reason + ", граница " + startSample
+                + "; системный звук может содержать другие голоса.";
         currentRole = "Роль не подтверждена";
         while (!audio.isEmpty()) {
             AudioBlock block = audio.removeFirst();
-            byte[] pcm = block.mixed().clone();
-            int beforeAnswer = (int) Math.min(pcm.length, Math.max(0, answerStartSample - block.first()) * 2);
-            java.util.Arrays.fill(pcm, 0, beforeAnswer, (byte) 0);
-            observeCandidateAudio(block.first(), pcm);
+            long gapEnd = Math.min(block.end(), startSample);
+            if (answerArmed && block.first() < startSample && gapEnd > answerStartSample
+                    && awaitsVoiceRole(block.first(), block.mixed(), spans))
+                markOmittedAudio(block.first(), gapEnd, "fallback_boundary_before_start");
+            releaseRoleGatedBlock(block);
         }
-        gatedSamples = capturedSamples;
+        gatedSamples = Math.max(gatedSamples, capturedSamples);
         publishCandidateTextSnapshot();
-        logQuietly(Json.map("type", "diarization_fallback", "start_sample", fallbackStartSample));
+        logQuietly(Json.map("type", "diarization_fallback", "reason", reason,
+                "start_sample", fallbackStartSample));
     }
 
     /** Принимает синхронные каналы: системный — в live STT, оба — в запись для Whisper.
@@ -622,20 +711,24 @@ public final class Orchestrator implements AutoCloseable {
     }
 
     /** Сопоставляет новые интервалы говорящих со словами общего потока Vosk.
+     * После резерва сохраняет результаты уже принятых кадров только до его границы.
      * @param segments новые сегменты диаризации
      * @param activeSegments текущие предварительные интервалы говорящих
-     * @param audioSeconds длительность принятого аудио в секундах
+     * @param audioSeconds длительность аудио, переданного модели, в секундах
+     * @param settledSamples позиция в аудиошкале после обработки и стабилизации моделью
      * @param flush завершить сопоставление, не ожидая новых интервалов
      */
     public synchronized void onDiarization(List<Map<String, Object>> segments,
                                            List<Map<String, Object>> activeSegments,
-                                           double audioSeconds, boolean flush) {
-        if (closed || diarizationFallback) return;
+                                           double audioSeconds, long settledSamples, boolean flush) {
+        if (closed) return;
         for (Map<String, Object> row : segments) {
             long start = Math.round(((Number) row.get("start")).doubleValue() * RATE);
-            long end = Math.round(((Number) row.get("end")).doubleValue() * RATE);
+            long reportedEnd = Math.round(((Number) row.get("end")).doubleValue() * RATE);
+            long end = diarizationFallback ? Math.min(reportedEnd, fallbackStartSample) : reportedEnd;
+            if (end <= start) continue;
             String label = String.valueOf(row.get("label"));
-            String key = start + ":" + end + ":" + row.get("source_speaker_id");
+            String key = start + ":" + reportedEnd + ":" + row.get("source_speaker_id");
             if (!seenSegments.add(key)) continue;
             String speaker = String.valueOf(row.get("source_speaker_id"));
             PendingSpan pending = pendingSpans.get(speaker);
@@ -649,7 +742,7 @@ public final class Orchestrator implements AutoCloseable {
             } else {
                 spans.removeIf(span -> span.preliminary() && span.speaker().equals(speaker));
                 provisionalSpans.remove(speaker);
-                spans.add(new VoiceSpan(start, end, label, speaker, false));
+                addOrMergeConfirmedSpan(spans, start, end, label, speaker);
                 currentRole = label;
                 if (!"Не определено".equals(label))
                     logQuietly(Json.map("type", "role_confirmed", "speaker_id", speaker, "role", label,
@@ -663,7 +756,7 @@ public final class Orchestrator implements AutoCloseable {
                             "confirmed_role", label, "start_s", start / (double) RATE));
                 }
             }
-        if ("Кандидат".equals(label)) {
+            if ("Кандидат".equals(label)) {
                 lastCandidateEnd = Math.max(lastCandidateEnd, end);
                 if (start < gatedSamples) {
                     lateCandidateSegments++;
@@ -681,12 +774,15 @@ public final class Orchestrator implements AutoCloseable {
         reviseRoles();
         if (!flush) {
             long now = Math.round(audioSeconds * RATE);
+            if (diarizationFallback) now = Math.min(now, fallbackStartSample);
             for (Map<String, Object> active : activeSegments) {
                 Object start = active.get("start");
                 if (!(start instanceof Number number)) continue;
                 String speaker = String.valueOf(active.get("source_speaker_id"));
                 long sample = Math.max(0, Math.round(number.doubleValue() * RATE));
                 long activeEnd = Math.round(((Number) active.getOrDefault("observed_end", audioSeconds)).doubleValue() * RATE);
+                if (diarizationFallback) activeEnd = Math.min(activeEnd, fallbackStartSample);
+                if (activeEnd <= sample) continue;
                 long previousPreviewEnd = candidatePreviewEnds.getOrDefault(speaker, 0L);
                 if (activeEnd > previousPreviewEnd) {
                     candidatePreviewEnds.put(speaker, activeEnd);
@@ -747,43 +843,26 @@ public final class Orchestrator implements AutoCloseable {
                 iter.remove();
             }
         } else pendingSpans.clear();
-        if (separateChannels && answerArmed && !flush && !audio.isEmpty()
-                && capturedSamples - Math.max(audio.peekFirst().first(), answerStartSample) > MAX_UNCONFIRMED_SAMPLES) {
-            candidateWarning = "Роль говорящего слишком долго не подтверждается; часть ответа может отсутствовать.";
-            failure = "Диаризация не успевает подтвердить роль для накопленного аудио.";
-            throw new IllegalStateException(failure);
-        }
-        long target = flush ? capturedSamples : Math.min(capturedSamples,
-                Math.max(0, Math.round(audioSeconds * RATE) - HOLD_SAMPLES));
-        if (!flush) {
-            for (PendingSpan pending : pendingSpans.values())
-                target = Math.min(target, pending.start);
-        }
+        long target = flush ? capturedSamples : Math.min(capturedSamples, settledSamples);
+        if (diarizationFallback) target = Math.min(target, fallbackStartSample);
         while (!audio.isEmpty() && audio.peekFirst().end() <= target) {
             AudioBlock block = audio.peekFirst();
-            var lookahead = audio.iterator();
-            lookahead.next();
-            AudioBlock next = lookahead.hasNext() ? lookahead.next() : null;
             if (separateChannels && answerArmed && block.end() > answerStartSample
-                    && awaitsRoleWithLookahead(block.first(), block.mixed(),
-                    !flush && next != null && next.end() > answerStartSample ? next.mixed() : null, spans)) {
-                // Не отправляем громкий неподтверждённый звук как тишину: начало речи может подтвердиться позже.
-                if (!flush && capturedSamples - block.first() < MAX_UNCONFIRMED_SAMPLES) break;
-                candidateWarning = "Часть системного звука не удалось подтвердить как речь кандидата; проверьте расшифровку.";
-                if (!flush) {
-                    failure = "Диаризация не подтвердила роль для накопленного аудио кандидата.";
-                    throw new IllegalStateException(failure);
-                }
+                    && awaitsVoiceRole(block.first(), block.mixed(), spans)) {
+                // Пока Nemotron догоняет запись, входной кадр уже может быть старше секунды.
+                // Отсчитываем бюджет от конца участка по состоявшейся обработке, отдельно для каждого блока.
+                if (!flush && target - block.end() < ROLE_EVIDENCE_SAMPLES) break;
+                audio.removeFirst();
+                markOmittedAudio(block.first(), block.end(), flush
+                        ? "role_unconfirmed_at_interview_end" : "role_confirmation_timeout");
+                gatedSamples = Math.max(gatedSamples, block.end());
+                continue;
             }
             audio.removeFirst();
-            if (temporaryRoleFallback) {
-                temporaryRoleFallback = false;
-                candidateWarning = "Определение ролей восстановлено; часть звука ранее обработана без подтверждения роли.";
-                logQuietly(Json.map("type", "diarization_recovered", "audio_sample", block.first()));
-            }
-            byte[] gated = gateCandidateAudio(block.first(), block.mixed(), spans, answerStartSample, separateChannels);
+            byte[] gated = candidateAudio(block.first(), block.mixed());
             boolean candidateSpeech = !Pcm.isSilent(gated);
-            observeCandidateAudio(block.first(), gated);
+            observeCandidateAudio(block.first(), block.mixed(), gated);
+            appendLiveWhisper(block.first(), gated);
             if (candidateSpeech && block.end() > lastCandidateDispatchSample) {
                 candidateDispatchLatencies.add(Math.max(0,
                         (System.nanoTime() - estimateCapturedAt(block.end())) / 1e6));
@@ -793,7 +872,31 @@ public final class Orchestrator implements AutoCloseable {
                     (System.nanoTime() - estimateCapturedAt(block.end())) / 1e6));
             gatedSamples = block.end();
         }
+        publishCandidateTextSnapshot();
+        if (!flush) requestCandidatePeek();
         writeSummary(false);
+    }
+
+    /** Объединяет перекрывающиеся отрезки одного источника, не превращая его в конфликт ролей. */
+    private static void addOrMergeConfirmedSpan(List<VoiceSpan> spans, long start, long end, String label, String speaker) {
+        long mergedStart = start, mergedEnd = end;
+        boolean merged;
+        do {
+            merged = false;
+            var iterator = spans.iterator();
+            while (iterator.hasNext()) {
+                VoiceSpan prior = iterator.next();
+                boolean sameSpeakerAndRole = !prior.preliminary() && prior.speaker().equals(speaker)
+                        && prior.label().equals(label);
+                boolean touching = Math.max(mergedStart, prior.start()) <= Math.min(mergedEnd, prior.end());
+                if (!sameSpeakerAndRole || !touching) continue;
+                mergedStart = Math.min(mergedStart, prior.start());
+                mergedEnd = Math.max(mergedEnd, prior.end());
+                iterator.remove();
+                merged = true;
+            }
+        } while (merged);
+        spans.add(new VoiceSpan(mergedStart, mergedEnd, label, speaker, false));
     }
 
     static boolean awaitsVoiceRole(long first, byte[] pcm, List<VoiceSpan> spans) {
@@ -804,11 +907,6 @@ public final class Orchestrator implements AutoCloseable {
                     && Math.min(end, span.end()) > Math.max(first, span.start())) return false;
         }
         return true;
-    }
-
-    static boolean awaitsRoleWithLookahead(long first, byte[] pcm, byte[] next, List<VoiceSpan> spans) {
-        return awaitsVoiceRole(first, pcm, spans)
-                || (next != null && awaitsVoiceRole(first + pcm.length / 2L, next, spans));
     }
 
     static byte[] gateCandidateAudio(long first, byte[] pcm, List<VoiceSpan> spans,
@@ -822,9 +920,9 @@ public final class Orchestrator implements AutoCloseable {
             if (right > left) System.arraycopy(pcm, (int) ((left - first) * 2), gated,
                     (int) ((left - first) * 2), (int) ((right - left) * 2));
         }
-        // В смешанном режиме речь другого человека загрязняет общий сигнал.
-        if (!separateChannels) for (VoiceSpan span : spans) {
-            if ("Кандидат".equals(span.label())) continue;
+        // Если в интервале слышен другой подтверждённый голос, общий сэмпл неразделим и исключается.
+        for (VoiceSpan span : spans) {
+            if (span.preliminary() || "Кандидат".equals(span.label())) continue;
             long left = Math.max(first, span.start()), right = Math.min(end, span.end());
             if (right > left) java.util.Arrays.fill(gated, (int) ((left - first) * 2),
                     (int) ((right - first) * 2), (byte) 0);
@@ -858,6 +956,8 @@ public final class Orchestrator implements AutoCloseable {
         if (question == null) throw new IllegalStateException("Сервис аналитики ещё не выдал вопрос.");
         if (questionPending || decisionRetracted)
             throw new IllegalStateException("Ожидается подтверждение следующего вопроса.");
+        Object questionSequence = question.get("sequence");
+        if (questionSequence != null && questionSequence.equals(confirmedQuestionSequence)) return;
         readySample = capturedSamples;
         answerStartSample = readySample;
         answerArmed = true;
@@ -867,6 +967,7 @@ public final class Orchestrator implements AutoCloseable {
             activeLiveWhisper = new LiveWhisperChunks(whisperClient, liveWhisperExecutor, readySample);
             liveByStart.put(readySample, activeLiveWhisper);
         }
+        liveWhisperNextSample = readySample;
         preview = null;
         lastPeekCandidateEvidence = false;
         lastPeekText = "";
@@ -874,6 +975,7 @@ public final class Orchestrator implements AutoCloseable {
         lastPeekSample = readySample;
         candidateDetector.reset();
         sendAnalytics(Json.map("type", "ready", "audioStartSample", readySample));
+        confirmedQuestionSequence = questionSequence;
         logQuietly(Json.map("type", "question_asked", "question", question,
                 "audio_s", capturedSamples / (double) RATE));
     }
@@ -887,6 +989,7 @@ public final class Orchestrator implements AutoCloseable {
                 "followUpId", question == null ? null : question.get("followUpId")));
         answerArmed = false;
         activeLiveWhisper = null;
+        liveWhisperNextSample = capturedSamples;
         sendAnalytics(Json.map("type", "skip", "audioStartSample", capturedSamples, "audioEndSample", capturedSamples));
         logQuietly(Json.map("type", "question_skipped", "audio_s", capturedSamples / (double) RATE));
     }
@@ -1002,7 +1105,9 @@ public final class Orchestrator implements AutoCloseable {
     }
 
     private String role(long start, long end) {
+        if (overlapsOmittedAudio(start, end)) return "Не определено";
         if (testMode) return "Кандидат";
+        if (diarizationFallback && start >= fallbackStartSample && end > start) return "Кандидат";
         long best = 0, second = 0;
         String label = "Не определено";
         for (VoiceSpan span : spans) {
@@ -1015,7 +1120,9 @@ public final class Orchestrator implements AutoCloseable {
     }
 
     private String roleStatus(long start, long end) {
+        if (overlapsOmittedAudio(start, end)) return "omitted";
         if (testMode) return "confirmed";
+        if (diarizationFallback && start >= fallbackStartSample && end > start) return "fallback";
         long best = 0;
         boolean preliminary = false;
         for (VoiceSpan span : spans) {
@@ -1023,6 +1130,10 @@ public final class Orchestrator implements AutoCloseable {
             if (overlap > best) { best = overlap; preliminary = span.preliminary(); }
         }
         return best == 0 ? "unknown" : preliminary ? "preliminary" : "confirmed";
+    }
+
+    private boolean overlapsOmittedAudio(long start, long end) {
+        return omittedAudioRanges.stream().anyMatch(range -> Math.min(end, range.end()) > Math.max(start, range.start()));
     }
 
     private void reviseRoles() {
@@ -1051,15 +1162,16 @@ public final class Orchestrator implements AutoCloseable {
     /** Обновляет текст ответа после нового результата Vosk или уточнения роли. */
     private void publishCandidateTextSnapshot() {
         if (!answerArmed) return;
-        String text = candidateText();
+        long through = separateChannels ? gatedSamples : capturedSamples;
+        String text = wordsText(candidateWords(through));
         if (text.equals(lastCandidateSnapshotText)) return;
         lastCandidateSnapshotText = text;
-        sendCandidateFrame("snapshot", text, 0, 0, capturedSamples, capturedSamples);
+        sendCandidateFrame("snapshot", text, 0, 0, through, through);
     }
 
     /** Собирает текст текущего ответа кандидата из общей временной шкалы Vosk. */
     private void requestCandidatePeek() {
-        List<Map<String, Object>> answerWords = candidateWords();
+        List<Map<String, Object>> answerWords = candidateWords(separateChannels ? gatedSamples : capturedSamples);
         String candidateText = wordsText(answerWords);
         lastPeekCandidateEvidence = !candidateText.isBlank();
         if (!lastPeekCandidateEvidence) {
@@ -1092,24 +1204,20 @@ public final class Orchestrator implements AutoCloseable {
     }
 
     /** Возвращает слова кандидата из единственной live-транскрипции с уже назначенной ролью. */
-    private List<Map<String, Object>> candidateWords() {
+    private List<Map<String, Object>> candidateWords(long throughSample) {
         return currentWords().stream()
-                .filter(word -> "vosk".equals(word.get("model")) && (testMode || "Кандидат".equals(word.get("role"))
-                        || ("Не определено".equals(word.get("role"))
-                        && ((diarizationFallback && ((Number) word.get("start")).doubleValue() * RATE >= fallbackStartSample)
-                        || unconfirmedAudioRanges.stream().anyMatch(range -> {
-                            long sample = Math.round(((Number) word.get("start")).doubleValue() * RATE);
-                            return sample >= range.start() && sample < range.end();
-                        })))))
+                .filter(word -> "vosk".equals(word.get("model")) && (testMode
+                        || ("Кандидат".equals(word.get("role")) && "confirmed".equals(word.get("role_status")))
+                        || (diarizationFallback && "Кандидат".equals(word.get("role"))
+                        && "fallback".equals(word.get("role_status")))))
                 .filter(word -> !separateChannels || "system".equals(word.get("source")))
+                .filter(word -> !separateChannels || Math.round(((Number) word.get("end")).doubleValue() * RATE) <= throughSample)
                 .filter(word -> !testMode || testWordEnabled(word))
                 .filter(word -> ((Number) word.get("start")).doubleValue() * RATE >= readySample)
                 .sorted((a, b) -> Double.compare(((Number) a.get("start")).doubleValue(),
                         ((Number) b.get("start")).doubleValue()))
                 .toList();
     }
-
-    private String candidateText() { return wordsText(candidateWords()); }
 
     private static String wordsText(List<Map<String, Object>> words) {
         return words.stream().map(word -> String.valueOf(word.get("word")))
@@ -1414,6 +1522,8 @@ public final class Orchestrator implements AutoCloseable {
     }
 
     private synchronized boolean confirmedCandidateWord(long start, long end) {
+        if (overlapsOmittedAudio(start, end)) return false;
+        if (diarizationFallback && start >= fallbackStartSample && end > start) return true;
         long candidate = 0, other = 0;
         for (VoiceSpan span : spans) {
             if (span.preliminary()) continue;
@@ -1443,6 +1553,10 @@ public final class Orchestrator implements AutoCloseable {
                 "channel_partials", separateChannels ? Json.map("system", mixedPartial) : null,
                 "channel_stats", channelStats(),
                 "candidate_warning", candidateWarning,
+                "diarization_fallback", diarizationFallback ? Json.map("reason", diarizationFallbackReason,
+                        "start_sample", fallbackStartSample) : null,
+                "omitted_audio_ranges", omittedAudioRanges.stream()
+                        .map(range -> Json.map("start_sample", range.start(), "end_sample", range.end())).toList(),
                 "timeline_words", new ArrayList<>(words.subList(from, words.size())),
                 "whisper_state", whisperState, "bridge_error", failure,
                 "transcript_progress", postprocessStarted ? Json.map("done", transcriptChunksDone, "total", transcriptChunksTotal) : null);
@@ -1475,21 +1589,33 @@ public final class Orchestrator implements AutoCloseable {
             if (closed || finishing) return;
             finishing = true;
             journal("stop", capturedSamples, Json.map("attemptId", currentAttemptId));
-            List<FinalTranscriptBuilder.SpeakerSpan> finalRoles = new ArrayList<>();
-            if (!testMode && diarizationComplete) for (Map<String, Object> row : finalSegments) {
-                if (row.get("start") instanceof Number start && row.get("end") instanceof Number end)
-                    finalRoles.add(new FinalTranscriptBuilder.SpeakerSpan(Math.round(start.doubleValue() * RATE),
-                            Math.round(end.doubleValue() * RATE), String.valueOf(row.getOrDefault("label", "Не определено")),
-                            String.valueOf(row.getOrDefault("source_speaker_id", "unknown"))));
-            }
-            finalDiarizationSpans = List.copyOf(finalRoles);
             try {
-                if (!testMode && diarizationComplete) onDiarization(finalSegments, List.of(), audioSeconds, true);
+                if (!testMode && diarizationComplete) onDiarization(finalSegments, List.of(), audioSeconds, capturedSamples, true);
                 else if (!testMode) spans.clear();
             } catch (Throwable flushError) {
                 failure = "Ошибка финального сброса хронологии: " + flushError;
                 logQuietly(Json.map("type", "bridge_error", "worker", "final_flush", "error", failure));
             }
+            // Пропуски закрывают ход live-ответа. После финального сброса для архива
+            // берём роли, которые действительно подтверждены моделью на полной записи.
+            List<VoiceSpan> mergedFinalSegments = new ArrayList<>();
+            if (!testMode && diarizationComplete) for (Map<String, Object> row : finalSegments) {
+                if (row.get("start") instanceof Number start && row.get("end") instanceof Number end) {
+                    long left = Math.round(start.doubleValue() * RATE);
+                    long right = Math.round(end.doubleValue() * RATE);
+                    if (diarizationFallback) right = Math.min(right, fallbackStartSample);
+                    if (right > left) addOrMergeConfirmedSpan(mergedFinalSegments, left, right,
+                            String.valueOf(row.getOrDefault("label", "Не определено")),
+                            String.valueOf(row.getOrDefault("source_speaker_id", "unknown")));
+                }
+            }
+            List<FinalTranscriptBuilder.SpeakerSpan> finalRoles = new ArrayList<>(mergedFinalSegments.size() + 1);
+            for (VoiceSpan span : mergedFinalSegments)
+                finalRoles.add(new FinalTranscriptBuilder.SpeakerSpan(span.start(), span.end(), span.label(), span.speaker()));
+            if (!testMode && diarizationFallback && capturedSamples > fallbackStartSample)
+                finalRoles.add(new FinalTranscriptBuilder.SpeakerSpan(fallbackStartSample, capturedSamples,
+                        "Кандидат", "fallback-" + diarizationFallbackReason, true));
+            finalDiarizationSpans = List.copyOf(finalRoles);
         }
         archiveCapturedAudio();
         try {
@@ -1615,7 +1741,8 @@ public final class Orchestrator implements AutoCloseable {
                 String source = testMode ? "test" : String.valueOf(row.get("source"));
                 words.add(new FinalAnswerAssembler.Word(String.valueOf(row.get("word")),
                         Math.round(start.doubleValue() * RATE), Math.round(end.doubleValue() * RATE),
-                        String.valueOf(row.get("role")), source, model));
+                        String.valueOf(row.get("role")), source, model,
+                        String.valueOf(row.getOrDefault("role_status", "confirmed"))));
             }
             List<FinalAnswerAssembler.Answer> answers = new FinalAnswerAssembler().assemble(intervals, words, testMode);
             for (FinalAnswerAssembler.Answer answer : answers) {
@@ -1785,7 +1912,9 @@ public final class Orchestrator implements AutoCloseable {
                     "finished", finished, "audio_seconds", Json.round(capturedSamples / (double) RATE, 3),
                     "channels", channelStats(),
                     "candidate_warning", candidateWarning,
-                    "unconfirmed_audio_ranges", unconfirmedAudioRanges.stream()
+                    "diarization_fallback", diarizationFallback ? Json.map("reason", diarizationFallbackReason,
+                            "start_sample", fallbackStartSample) : null,
+                    "omitted_audio_ranges", omittedAudioRanges.stream()
                             .map(range -> Json.map("start_s", Json.round(range.start() / (double) RATE, 3),
                                     "end_s", Json.round(range.end() / (double) RATE, 3))).toList(),
                     "vosk_events", sttEvents, "final_words", finalWords.size(), "unknown_role_words", unknownWords,

@@ -1,12 +1,22 @@
 package ru.sttplatform.analytics.live;
 
 import org.junit.jupiter.api.Test;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import ru.sttplatform.analytics.export.InterviewExcelReport;
+import ru.sttplatform.analytics.export.ItOneReportLayout;
+import ru.sttplatform.analytics.export.ItOneTestBank;
 import ru.sttplatform.analytics.engine.*;
 
+import javax.xml.XMLConstants;
+import javax.xml.parsers.DocumentBuilderFactory;
+import java.io.ByteArrayInputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.zip.ZipInputStream;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -60,7 +70,11 @@ class LiveInterviewJudgeTest {
         long nowMs;
 
         Run(String answer, int voiced, long deadlineMs) {
-            InterviewSession session = new InterviewSession(TestKb.get(), List.of(Level.INTERN), new DecisionPolicy(2, 0.08));
+            this(TestKb.get(), answer, voiced, deadlineMs);
+        }
+
+        Run(InterviewKnowledge knowledge, String answer, int voiced, long deadlineMs) {
+            InterviewSession session = new InterviewSession(knowledge, List.of(Level.INTERN), new DecisionPolicy(2, 0.08));
             live = new LiveInterview(new LiveInterviewTest.ScriptedEngine(answer, voiced), session,
                     new EndpointDetector(new EndpointDetector.Config()), events::add);
             live.setJudge(judge, deadlineMs);
@@ -126,6 +140,74 @@ class LiveInterviewJudgeTest {
         assertEquals(1, r.judge.scoreInputs.size());
         assertEquals("Точный финальный ответ", r.judge.scoreInputs.get(0).turns().get(0).answer());
         assertNotNull(r.last("report"));
+    }
+
+    @Test
+    void final_frida_scoring_changes_the_grade_and_comment_in_the_exported_it_one_xlsx() throws Exception {
+        byte[] low = finalXlsx(0.1);
+        byte[] high = finalXlsx(0.95);
+        var binding = ItOneReportLayout.load().byId("Q001");
+        assertNotNull(binding);
+        assertEquals("1", xlsxCell(low, "F" + binding.row()));
+        assertEquals("5", xlsxCell(high, "F" + binding.row()));
+        String lowComment = xlsxCell(low, "I" + binding.row());
+        String highComment = xlsxCell(high, "I" + binding.row());
+        assertTrue(lowComment.contains("FRIDA"));
+        assertTrue(highComment.contains("FRIDA"));
+        assertNotEquals(lowComment, highComment);
+    }
+
+    private static byte[] finalXlsx(double quality) throws Exception {
+        var knowledge = ItOneTestBank.knowledge();
+        var answer = knowledge.questions()[0].question().reference();
+        Run run = new Run(knowledge, answer, 40, 5000);
+        run.live.setDeferredFinalReport(true);
+        run.judge.immediate = verdict(0.95);
+        run.judge.immediateScoring = new Verdict(List.of(new Verdict.Fact("ключевой факт", quality)),
+                0.01, 0.01, new int[0], new double[0], quality, quality, quality, "frida", 15, false);
+        AtomicReference<byte[]> exported = new AtomicReference<>();
+        run.live.setExport(details -> {
+            exported.set(InterviewExcelReport.build(details));
+            return new ReportExporter.Result("report.xlsx", "", null);
+        }, "Синтетический кандидат", Map.of());
+        run.live.start();
+        String questionId = (String) run.last("question").get("questionId");
+        assertEquals("Q001", questionId);
+        run.speak(40);
+        assertTrue(run.silenceUntilDecision(100) > 0);
+        int answerId = (Integer) run.last("decision").get("answerId");
+        run.live.onPrepareFinal();
+        String finalAnswer = "Финальный ответ кандидата для оценки FRIDA";
+        run.live.onFinalAnswer(answerId, questionId, null, finalAnswer, "whisper");
+        run.live.onStop();
+        assertEquals(finalAnswer, run.judge.scoreInputs.get(0).turns().get(0).answer());
+        assertNotNull(exported.get());
+        return exported.get();
+    }
+
+    private static String xlsxCell(byte[] bytes, String address) throws Exception {
+        byte[] sheet = null;
+        try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(bytes))) {
+            java.util.zip.ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null)
+                if ("xl/worksheets/sheet2.xml".equals(entry.getName())) sheet = zip.readAllBytes();
+        }
+        assertNotNull(sheet);
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setNamespaceAware(true);
+        factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+        Document document = factory.newDocumentBuilder().parse(new ByteArrayInputStream(sheet));
+        var cells = document.getElementsByTagNameNS("http://schemas.openxmlformats.org/spreadsheetml/2006/main", "c");
+        for (int i = 0; i < cells.getLength(); i++) {
+            Element cell = (Element) cells.item(i);
+            if (!address.equals(cell.getAttribute("r"))) continue;
+            var value = cell.getElementsByTagNameNS("http://schemas.openxmlformats.org/spreadsheetml/2006/main", "v");
+            if (value.getLength() > 0) return value.item(0).getTextContent();
+            var text = cell.getElementsByTagNameNS("http://schemas.openxmlformats.org/spreadsheetml/2006/main", "t");
+            return text.getLength() == 0 ? "" : text.item(0).getTextContent();
+        }
+        fail("Нет ячейки " + address);
+        return "";
     }
 
     @Test

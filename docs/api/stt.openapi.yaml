@@ -41,7 +41,11 @@ paths:
                   audioStatus: {type: string, enum: [pending, saved, error, unavailable]}
                   reportStatus: {type: string, enum: [pending, processing, ready, error, unavailable]}
                   finalizationStatus: {type: string, enum: [waiting_inputs, pending, running, retry_wait, ready, failed], description: Отсутствует у старых интервью без задания.}
-                  artifacts: {type: array, items: {type: string}}
+                  artifacts:
+                    type: array
+                    items:
+                      type: string
+                      description: report_xlsx остаётся тем же артефактом; новые Java-отчёты заполняют шаблон IT One. JSON, записи и транскрипции сохраняются отдельно.
         '404': {description: Интервью не зарегистрировано или архив отключён}
         '500': {description: Реестр недоступен}
   /api/interviews/{id}/artifacts/{kind}:
@@ -57,10 +61,13 @@ paths:
         - name: kind
           in: path
           required: true
-          schema: {type: string, enum: [audio_wav, audio_mono_wav, report_xlsx, report_json, transcript_md, transcript_timed_md, transcripts_zip]}
+          schema:
+            type: string
+            enum: [audio_wav, audio_mono_wav, report_xlsx, report_json, transcript_md, transcript_timed_md, transcripts_zip]
+            description: report_xlsx — готовая книга интервью; report_json и транскрипции доступны теми же ключами.
       responses:
         '200':
-          description: Файл из приватного хранилища
+          description: Файл из приватного хранилища; `report_xlsx` и остальные опубликованные артефакты скачиваются прежним маршрутом.
           content:
             application/octet-stream:
               schema: {type: string, format: binary}
@@ -396,7 +403,7 @@ paths:
             type: string
       responses:
         '200':
-          description: XLSX-отчёт
+          description: XLSX-отчёт через прежний маршрут. Новые отчёты по Java-банку используют шаблон IT One.
           content:
             application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
               schema:
@@ -507,9 +514,34 @@ components:
         session_id: {type: string}
         phase:
           type: string
-          enum: [idle, enrolling, preparing, retry, live, stopping, finished, error]
+          enum: [idle, enrolling, preparing, retry, live, degraded, stopping, finished, error]
         audio_seconds: {type: number}
         error: {type: string}
+        degraded: {type: boolean, description: Диаризация перешла в резерв по подтверждённой причине.}
+        warning: {type: [string, 'null'], description: Предупреждение о неполной атрибуции голоса.}
+        fallback_reason:
+          type: [string, 'null']
+          enum: [queue_overflow, model_failure, null]
+          description: Переполнение очереди или типизированный отказ модели; в штатном режиме null.
+        fallback_start_sample:
+          type: [integer, 'null']
+          minimum: 0
+          description: Граница резерва в общей шкале сэмплов интервью.
+        capture:
+          type: object
+          properties:
+            captured_audio_seconds: {type: number, minimum: 0, description: Длительность принятого звука в секундах.}
+            capacity_frames: {type: integer, minimum: 1}
+            max_depth_frames: {type: integer, minimum: 0}
+            dropped_frames: {type: integer, minimum: 0}
+            capacity_chunks: {type: integer, minimum: 1}
+            max_depth_chunks: {type: integer, minimum: 0}
+            oldest_age_ms: {type: integer, minimum: 0, description: Возраст старейшего ожидающего кадра.}
+            overflow_count: {type: integer, minimum: 0}
+            dropped_chunks: {type: integer, minimum: 0}
+            dropped_audio_seconds: {type: number, minimum: 0}
+            stop_reason: {type: string}
+          additionalProperties: true
         role: {type: string}
         integration:
           type: object

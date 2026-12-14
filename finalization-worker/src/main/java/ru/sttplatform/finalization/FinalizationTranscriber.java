@@ -22,8 +22,10 @@ public final class FinalizationTranscriber {
 
     /** @param answers итоговые ответы для аналитики
      * @param words слова итоговой транскрипции
-     * @param source источник транскрипции */
-    public record Result(List<Map<String, Object>> answers, List<Map<String, Object>> words, String source) {}
+     * @param source источник транскрипции
+     * @param askedQuestions подтверждённые вопросы в порядке журнала */
+    public record Result(List<Map<String, Object>> answers, List<Map<String, Object>> words, String source,
+                         List<InterviewJournalReplay.AskedQuestion> askedQuestions) {}
 
     /** Выполняет итоговое распознавание и сопоставление со всеми принятыми ответами.
      * @param id ID интервью
@@ -131,11 +133,13 @@ public final class FinalizationTranscriber {
             for (var answer : new FinalAnswerAssembler().assemble(intervals, words, testMode)) {
                 var interval = answer.interval();
                 answers.add(Json.map("answerId", interval.answerId(), "questionId", interval.questionId(),
-                        "followUpId", interval.followUpId(), "text", answer.text(),
+                        "followUpId", interval.followUpId(), "attemptId", interval.attemptId(), "text", answer.text(),
+                        "skipped", interval.start() == interval.end() && answer.text().isBlank(),
                         "source", "vosk_fallback".equals(source) ? "vosk" : source,
                         "transcriptIncomplete", !answer.warnings().isEmpty()));
             }
-            return new Result(List.copyOf(answers), List.copyOf(rows), source);
+            var asked = new InterviewJournalReplay().readAskedQuestions(journal, id, samples);
+            return new Result(List.copyOf(answers), List.copyOf(rows), source, asked);
         }
     }
 }

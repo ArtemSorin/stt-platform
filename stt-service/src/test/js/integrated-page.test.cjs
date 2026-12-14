@@ -4,14 +4,22 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
+const root = path.join(__dirname, '../../main/resources/static');
+const html = fs.readFileSync(path.join(root, 'integrated.html'), 'utf8');
+const pageIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]));
+
 test('question waits out grace and browser TTS owns the handoff to answer mode', async () => {
   const nodes = new Map();
   const makeNode = () => ({textContent:'', disabled:false, hidden:false, value:'1', checked:true, children:[],
     classList:{toggle(){}}, replaceChildren(...children){this.children=children;},
     append(...children){this.children.push(...children);}, prepend(){}, remove(){}});
-  const element = id => { if (!nodes.has(id)) nodes.set(id, makeNode()); return nodes.get(id); };
+  const element = id => {
+    assert.ok(pageIds.has(id), `integrated-app.js requested missing DOM id #${id}`);
+    if (!nodes.has(id)) nodes.set(id, {...makeNode(), hidden:id === 'error'});
+    return nodes.get(id);
+  };
   const timers = [];
-  const source = fs.readFileSync(path.join(__dirname, '../../main/resources/static/integrated-app.js'), 'utf8');
+  const source = fs.readFileSync(path.join(root, 'integrated-app.js'), 'utf8');
   const utterances = [];
   const requests = [];
   const tts = {onvoiceschanged:null, getVoices:()=>[
@@ -23,7 +31,9 @@ test('question waits out grace and browser TTS owns the handoff to answer mode',
     window:{speechSynthesis:tts}, speechSynthesis:tts, SpeechSynthesisUtterance:function(text){this.text=text;},
     setInterval(){}, setTimeout:(fn,ms)=>{timers.push({fn,ms}); return timers.length;}, clearTimeout(){},
     performance:{now:()=>0}, Date, console, fetch:async(path)=>{ requests.push(path); return {ok:true,json:async()=>({})}; }};
-  vm.runInNewContext(source + '\nglobalThis.renderForTest = render; globalThis.setModeForTest = value => mode = value;', context);
+  vm.runInNewContext(source + '\nglobalThis.renderForTest = render; globalThis.setModeForTest = value => mode = value; globalThis.recordTtsForTest = recordTts;', context);
+  for (const match of source.matchAll(/\$\('([^']+)'\)/g))
+    assert.ok(pageIds.has(match[1]), `integrated-app.js references missing DOM id #${match[1]}`);
   const status = (number, text, wait, retracted=false) => ({phase:'live', audio_seconds:1, integration:{
     question:{number,followUpNumber:text.startsWith('Уточнение')?1:0,text,level:'Стажёр',topic:'Java'},
     question_wait_ms:wait,decision_retracted:retracted}});
@@ -93,14 +103,13 @@ test('question waits out grace and browser TTS owns the handoff to answer mode',
   assert.equal(element('report-download').href, '/api/reports/interview.xlsx');
   assert.equal(element('report-total').textContent, '7,5 / 10');
   assert.equal(element('report-verdict').textContent, 'Хорошо');
+  assert.equal(element('report-scores').children[0].children[1].textContent, '7 / 10');
   assert.match(element('report-counts').textContent, /2 из 2 вопросов/);
   context.renderForTest({phase:'finished', integration:{report_transcript_source:'vosk_fallback', report_scoring_incomplete:true, report_transcript_incomplete:true, report_references_missing:true, report:{
     total:7.5, verdict:'Хорошо', answeredQuestions:2, plannedQuestions:2, questions:[]
   }}});
-  assert.match(element('report-counts').textContent, /резервной транскрипции Vosk/);
-  assert.match(element('report-counts').textContent, /Оценка FRIDA неполная/);
-  assert.match(element('report-counts').textContent, /спорные или нераспознанные участки/);
-  assert.match(element('report-counts').textContent, /Нет эталонов для части уточнений/);
+  assert.match(element('report-counts').textContent, /часть результата может быть неполной/i);
+  assert.doesNotMatch(element('report-counts').textContent, /Vosk|FRIDA|эталонов для части/);
   const counts = element('report-counts').textContent;
   context.renderForTest({phase:'finished', integration:{report_transcript_source:'vosk_fallback', report_scoring_incomplete:true, report_transcript_incomplete:true, report_references_missing:true, report:{
     total:7.5, verdict:'Хорошо', answeredQuestions:2, plannedQuestions:2, questions:[]
@@ -123,6 +132,15 @@ test('question waits out grace and browser TTS owns the handoff to answer mode',
   const rows = element('transcript').children;
   assert.equal(rows[0].children[0].textContent, 'Кандидат: ');
   assert.match(element('partial').textContent, /текст кандидата/);
+  assert.match(element('partial').textContent, /^Не определено ·/);
   assert.doesNotMatch(element('partial').textContent, /Интервьюер/);
-  assert.equal(element('error').textContent, 'Роль не подтверждена');
+  assert.equal(element('error').hidden, true, 'неблокирующее предупреждение не показывается');
+  assert.doesNotMatch(html, /Журнал событий|Очередь|queue_depth|output_dir|VOSK|NEMOTRON/);
+  assert.doesNotMatch(source, /\$\('(log|queue|output)'\)/);
+
+  context.fetch = async () => { throw new Error('HTTP 503 C:\\private\\path'); };
+  context.recordTtsForTest('error', 'Вопрос Java', null);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(element('error').hidden, true, 'ошибка служебной телеметрии не мешает интервью');
+  assert.doesNotMatch(element('error').textContent, /503|private/);
 });

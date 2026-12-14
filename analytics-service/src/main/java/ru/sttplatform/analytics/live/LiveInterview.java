@@ -578,7 +578,7 @@ public final class LiveInterview {
         if ("mixed".equals(source)) finalUsesMixed = true;
         finalTranscriptIncomplete |= transcriptIncomplete;
         interview.replaceFinalAnswer(ref, normalizer.normalize(text, false), normalizer.normalize(text, true),
-                !"vosk".equals(source));
+                !"vosk".equals(source), transcriptIncomplete);
     }
 
     /** Применяет позднюю расшифровку Whisper к тому же ответу, который уже оценён.

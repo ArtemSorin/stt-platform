@@ -25,6 +25,7 @@ import logging
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 log = logging.getLogger("frida_server")
@@ -39,33 +40,87 @@ WARMUP = {
 }
 
 
+@dataclass
+class _Ticket:
+    priority: str
+    sequence: int
+    request_key: str | None = None
+    cancelled: bool = False
+
+
 class PriorityGate:
-    """Пускает к модели по одному; низкий приоритет ждёт, пока есть ожидающие или работающие высокие."""
+    """Сериализует модель: решение, финальная оценка, предварительная подсказка."""
+
+    # Финальное решение и отчёт не должны ждать предварительную подсказку.
+    ORDER = {"decision": 0, "score": 1, "preview": 2}
 
     def __init__(self):
         self._cond = threading.Condition()
         self._busy = False
-        self._high_waiting = 0
+        self._active_key = None
+        self._queue = []
+        self._sequence = 0
 
-    def acquire(self, high: bool):
-        """Захватывает слот модели; высокий приоритет обходит очередь низкого."""
+    @classmethod
+    def normalize_priority(cls, priority):
+        """Сохраняет старые high/low-заголовки и трактует неизвестное значение как решение."""
+        if isinstance(priority, bool):
+            return "decision" if priority else "score"
+        value = str(priority or "high").lower()
+        if value == "high":
+            return "decision"
+        if value == "low":
+            return "score"
+        return value if value in cls.ORDER else "decision"
+
+    def _cancel_previews(self):
+        cancelled = 0
+        for ticket in self._queue:
+            if ticket.priority == "preview" and not ticket.cancelled:
+                ticket.cancelled = True
+                cancelled += 1
+        if cancelled:
+            self._queue = [ticket for ticket in self._queue if not ticket.cancelled]
+            self._cond.notify_all()
+        return cancelled
+
+    def acquire(self, priority: str | bool, request_key: str | None = None):
+        """Ждёт слот; любое новое действие снимает ожидающие подсказки, которые устарели."""
+        priority = self.normalize_priority(priority)
         with self._cond:
-            if high:
-                self._high_waiting += 1
-                try:
-                    while self._busy:
-                        self._cond.wait()
-                finally:
-                    self._high_waiting -= 1
-            else:
-                while self._busy or self._high_waiting > 0:
-                    self._cond.wait()
-            self._busy = True
+            # Новая версия ответа, решение или финальный отчёт делают ожидавшие подсказки устаревшими.
+            self._cancel_previews()
+            self._sequence += 1
+            ticket = _Ticket(priority, self._sequence, request_key)
+            self._queue.append(ticket)
+            while True:
+                if ticket.cancelled:
+                    return False
+                next_ticket = min(self._queue, key=lambda item: (self.ORDER[item.priority], item.sequence))
+                if not self._busy and next_ticket is ticket:
+                    self._queue.remove(ticket)
+                    self._busy = True
+                    self._active_key = request_key
+                    return True
+                self._cond.wait()
+
+    def promote(self, request_key: str):
+        """Поднимает ещё не запущенную идентичную подсказку до решения."""
+        with self._cond:
+            for ticket in self._queue:
+                if ticket.request_key == request_key and ticket.priority == "preview":
+                    ticket.priority = "decision"
+                    self._cond.notify_all()
+                    return "queued"
+            if self._busy and self._active_key == request_key:
+                return "running"
+            return "missing"
 
     def release(self):
         """Освобождает слот модели и будит ожидающие запросы."""
         with self._cond:
             self._busy = False
+            self._active_key = None
             self._cond.notify_all()
 
 
@@ -79,13 +134,25 @@ class Service:
         self.errors = 0
         self.total_ms = 0.0
         self.recent = []
+        self.queue_wait = []
+        self.cancelled_previews = 0
         self._lock = threading.Lock()
         self._warned = set()
 
-    def run(self, request: dict, high: bool) -> dict:
+    def run(self, request: dict, priority: str, request_key: str | None = None) -> dict | None:
         """Оценивает один запрос и возвращает ответ backend без изменения его формата."""
-        self.gate.acquire(high)
+        priority = self.gate.normalize_priority(priority)
+        waiting = time.perf_counter()
+        acquired = self.gate.acquire(priority, request_key)
+        queue_wait_ms = (time.perf_counter() - waiting) * 1000
+        if not acquired:
+            with self._lock:
+                self.cancelled_previews += 1
+            log.info("FRIDA операция отменена до расчёта: priority=%s queue_wait_ms=%.1f", priority, queue_wait_ms)
+            return None
         started = time.perf_counter()
+        with self._lock:
+            self.queue_wait = (self.queue_wait + [queue_wait_ms])[-200:]
         try:
             self._warn_long_instructions(request)
             response = self.judge(request)
@@ -100,11 +167,17 @@ class Service:
             self.requests += 1
             self.total_ms += elapsed
             self.recent = (self.recent + [elapsed])[-200:]
+        log.info("FRIDA timing: priority=%s queue_wait_ms=%.1f compute_ms=%.1f", priority, queue_wait_ms, elapsed)
         return response
 
-    def run_batch(self, requests: list, high: bool) -> list:
+    def promote(self, request_key: str) -> dict:
+        """Повышает приоритет расчёта с тем же ключом без дублирующего вызова модели."""
+        return {"state": self.gate.promote(request_key)}
+
+    def run_batch(self, requests: list, priority: str) -> list | None:
         """Оценивает список запросов и сохраняет порядок результатов."""
-        self.gate.acquire(high)
+        if not self.gate.acquire(priority):
+            return None
         try:
             return self.judge.judge_batch(requests)
         finally:
@@ -114,12 +187,17 @@ class Service:
         """Возвращает backend, модель, счётчики и задержки обработки."""
         with self._lock:
             recent = sorted(self.recent)
+            queue_wait = sorted(self.queue_wait)
             p95 = recent[int(len(recent) * 0.95) - 1] if recent else None
+            queue_p95 = queue_wait[int(len(queue_wait) * 0.95) - 1] if queue_wait else None
             return {
                 "backend": getattr(self.judge, "backend", self.backend), "model": self.model,
                 "requests": self.requests, "errors": self.errors,
                 "avg_ms": round(self.total_ms / self.requests, 1) if self.requests else None,
                 "p95_ms": round(p95, 1) if p95 is not None else None,
+                "queue_wait_avg_ms": round(sum(queue_wait) / len(queue_wait), 1) if queue_wait else None,
+                "queue_wait_p95_ms": round(queue_p95, 1) if queue_p95 is not None else None,
+                "cancelled_previews": self.cancelled_previews,
                 "state_max_tokens": getattr(self.judge, "state_max", None),
             }
 
@@ -182,11 +260,19 @@ def make_handler(service: Service):
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
-                high = self.headers.get("X-Priority", "high").lower() != "low"
+                priority = self.headers.get("X-Priority", "high").lower()
                 if self.path == "/judge":
-                    self._send(200, service.run(body, high))
+                    response = service.run(body, priority, self.headers.get("X-Request-Key"))
+                    self._send(204, b"", "text/plain; charset=utf-8") if response is None else self._send(200, response)
                 elif self.path == "/judge-batch":
-                    self._send(200, service.run_batch(body, high))
+                    response = service.run_batch(body, priority)
+                    self._send(204, b"", "text/plain; charset=utf-8") if response is None else self._send(200, response)
+                elif self.path == "/promote":
+                    request_key = body.get("request_key") if isinstance(body, dict) else None
+                    if not isinstance(request_key, str) or not request_key:
+                        self._send(400, {"error": {"type": "invalid_request", "message": "request_key обязателен"}})
+                    else:
+                        self._send(200, service.promote(request_key))
                 elif self.path == "/check":
                     self._send(200, service.check(body))
                 else:

@@ -10,9 +10,11 @@ import time
 import urllib.error
 import urllib.request
 import wave
+import xml.etree.ElementTree as ET
 import zipfile
 
 BASE = os.environ.get("STT_SMOKE_BASE_URL", "http://127.0.0.1:8080").rstrip("/")
+XLSX_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 
 
 def request(path, body=None, headers=None):
@@ -23,6 +25,17 @@ def request(path, body=None, headers=None):
             return json.loads(data) if "json" in response.headers.get("Content-Type", "") else data
     except urllib.error.HTTPError as error:
         raise RuntimeError(f"{path}: HTTP {error.code}: {error.read().decode('utf-8', 'replace')}") from error
+
+
+def cell_text(document, address):
+    cell = document.find(f".//{{{XLSX_NS}}}c[@r='{address}']")
+    if cell is None:
+        return ""
+    inline = cell.find(f"{{{XLSX_NS}}}is")
+    if inline is not None:
+        return "".join(node.text or "" for node in inline.iter(f"{{{XLSX_NS}}}t"))
+    value = cell.find(f"{{{XLSX_NS}}}v")
+    return value.text or "" if value is not None else ""
 
 
 def main():
@@ -76,15 +89,30 @@ def main():
                 raise RuntimeError("Нет структурированного отчёта для интерфейса")
             transcript = request("/api/interviews/" + session + "/artifacts/transcript_md").decode("utf-8")
             with zipfile.ZipFile(io.BytesIO(report)) as document:
-                if not any(name.startswith("xl/worksheets/") for name in document.namelist()):
-                    raise RuntimeError("В XLSX отсутствует лист отчёта")
-                xml = " ".join(document.read(name).decode("utf-8", "ignore")
-                               for name in document.namelist() if name.endswith(".xml")).lower()
+                names = document.namelist()
+                if "xl/workbook.xml" not in names or "xl/worksheets/sheet2.xml" not in names:
+                    raise RuntimeError("В XLSX отсутствует структура анкеты IT One")
+                workbook = ET.fromstring(document.read("xl/workbook.xml"))
+                sheets = workbook.findall(f".//{{{XLSX_NS}}}sheet")
+                sheet_names = [sheet.get("name") for sheet in sheets]
+                if sheet_names != ["Summary", "Вопросы", "Задачи", "Легенда", "Config", "Changelog"]:
+                    raise RuntimeError("В XLSX изменился состав или порядок исходных листов: " + str(sheet_names))
+                config = sheets[4]
+                if config.get("state") != "hidden":
+                    raise RuntimeError("Служебный лист Config должен оставаться скрытым")
+                summary = ET.fromstring(document.read("xl/worksheets/sheet1.xml"))
+                questions = ET.fromstring(document.read("xl/worksheets/sheet2.xml"))
+                if "Ответов получено:" not in cell_text(summary, "D5"):
+                    raise RuntimeError("В сводке XLSX отсутствует состояние итогового интервью")
+                if not cell_text(questions, "E68").startswith("Тема: "):
+                    raise RuntimeError("В анкете отсутствуют заполненные вопросы Java-банка")
+                if not cell_text(questions, "B32").startswith("Данные"):
+                    raise RuntimeError("В анкете не найден раздел данных банка Java")
             words = [word.lower() for word in re.findall(r"[А-Яа-яЁё]{5,}", transcript)
                      if word.lower() not in {"кандидат", "интервьюер"}]
-            if not words or not any(word in xml for word in words):
-                raise RuntimeError("В XLSX не обнаружен текст подтверждённого ответа из транскрипта")
-            print("OK: архив и XLSX доступны по прежнему ID", flush=True)
+            if not words:
+                raise RuntimeError("В архивной транскрипции нет текста контрольного интервью")
+            print("OK: анкета IT One, JSON и транскрипция доступны по прежнему ID", flush=True)
             return
         time.sleep(3)
     raise RuntimeError("Отчёт не готов за 10 минут: " + session)

@@ -6,6 +6,7 @@ import ru.sttplatform.common.json.Json;
 import ru.sttplatform.gateway.api.ArchiveBrowserController;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -67,5 +68,31 @@ class ArchiveBrowserControllerTest {
         when(queue.find(id)).thenReturn(Json.MAPPER.readTree("{\"finalizationStatus\":\"ready\",\"artifacts\":["
                 + "{\"kind\":\"transcripts_zip\"}]}"));
         assertEquals(200, controller.download(id, "transcripts_zip").getStatusCode().value());
+    }
+
+    @Test
+    void legacy_report_downloads_return_the_same_published_bytes_on_retry() throws Exception {
+        var queue = mock(ArchiveQueue.class);
+        UUID id = UUID.randomUUID();
+        byte[] published = new byte[]{'P', 'K', 3, 4, 17, 29, 41};
+        var controller = new ArchiveBrowserController(queue);
+        when(queue.find(id)).thenReturn(Json.MAPPER.readTree("{\"catalogVersion\":3,\"callStatus\":\"finished\",\"artifacts\":["
+                + "{\"kind\":\"report_xlsx\"}]}"));
+        when(queue.open(id, "report_xlsx")).thenAnswer(ignored -> new ByteArrayInputStream(published));
+
+        var firstResponse = controller.download(id, "report_xlsx");
+        var secondResponse = controller.download(id, "report_xlsx");
+        var first = new ByteArrayOutputStream();
+        var second = new ByteArrayOutputStream();
+        assertNotNull(firstResponse.getBody());
+        assertNotNull(secondResponse.getBody());
+        firstResponse.getBody().writeTo(first);
+        secondResponse.getBody().writeTo(second);
+
+        assertEquals(200, firstResponse.getStatusCode().value());
+        assertEquals(200, secondResponse.getStatusCode().value());
+        assertArrayEquals(published, first.toByteArray());
+        assertArrayEquals(first.toByteArray(), second.toByteArray());
+        verify(queue, times(2)).open(id, "report_xlsx");
     }
 }

@@ -34,4 +34,15 @@ class FinalAnswerAssemblerTest {
         assertFalse(answer.warnings().isEmpty());
     }
 
+    @Test void authorized_fallback_fills_the_answer_and_marks_role_uncertainty() {
+        var interval = new FinalAnswerAssembler.Interval("Q1", null, 1, 1, 0, 1000);
+        var fallback = new FinalAnswerAssembler.Word("резервный", 100, 200,
+                "Кандидат", "system", "whisper", "fallback");
+
+        var answer = new FinalAnswerAssembler().assemble(List.of(interval), List.of(fallback), false).get(0);
+
+        assertEquals("резервный", answer.text());
+        assertTrue(answer.warnings().contains("Для части ответа использован резерв диаризации без подтверждения роли"));
+    }
+
 }

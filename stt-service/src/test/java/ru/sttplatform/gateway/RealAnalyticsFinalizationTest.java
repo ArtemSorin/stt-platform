@@ -8,6 +8,7 @@ import org.springframework.web.socket.WebSocketSession;
 import ru.sttplatform.analytics.engine.DecisionPolicy;
 import ru.sttplatform.analytics.judge.FridaJudge;
 import ru.sttplatform.analytics.judge.JudgeProperties;
+import ru.sttplatform.analytics.export.ItOneReportLayout;
 import ru.sttplatform.analytics.web.ExcelReportService;
 import ru.sttplatform.analytics.web.InterviewConfig;
 import ru.sttplatform.analytics.web.InterviewProperties;
@@ -104,15 +105,41 @@ class RealAnalyticsFinalizationTest {
                     report = files.filter(p -> p.toString().endsWith(".xlsx")).findFirst().orElseThrow();
                 }
                 try (var zip = new java.util.zip.ZipFile(report.toFile())) {
-                    var strings = zip.getEntry("xl/sharedStrings.xml");
-                    assertNotNull(strings);
-                    try (var input = zip.getInputStream(strings)) {
-                        String text = new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-                        assertTrue(text.contains("финальный"), "В XLSX должен попасть текст итогового Whisper");
-                        if (gap) assertTrue(text.contains("резерв"), "В XLSX должен попасть резервный текст");
-                    }
+                    int row = ItOneReportLayout.load().byId(String.valueOf(firstQuestion)).row();
+                    String summary = cellText(zip, "xl/worksheets/sheet1.xml", "D5");
+                    String score = cellText(zip, "xl/worksheets/sheet2.xml", "F" + row);
+                    String comment = cellText(zip, "xl/worksheets/sheet2.xml", "I" + row);
+                    assertTrue(summary.contains("Ответов получено: 1 из 50"), summary);
+                    assertTrue(summary.contains(gap ? "Основная транскрипция с резервными участками Vosk" : "Whisper"), summary);
+                    assertEquals("", score, "однословный ответ не даёт достаточных оснований для оценки");
+                    assertTrue(comment.contains("Недостаточно данных"), comment);
                 }
             }
         }
+    }
+
+    /** Читает ячейку с inline string из существующего шаблона, не полагаясь на общий sharedStrings. */
+    private static String cellText(java.util.zip.ZipFile zip, String sheetName, String address) throws Exception {
+        var entry = zip.getEntry(sheetName);
+        assertNotNull(entry, sheetName);
+        org.w3c.dom.Document document;
+        try (var input = zip.getInputStream(entry)) {
+            var factory = javax.xml.parsers.DocumentBuilderFactory.newInstance();
+            factory.setNamespaceAware(true);
+            document = factory.newDocumentBuilder().parse(input);
+        }
+        var cells = document.getElementsByTagNameNS(
+                "http://schemas.openxmlformats.org/spreadsheetml/2006/main", "c");
+        for (int i = 0; i < cells.getLength(); i++) {
+            var cell = (org.w3c.dom.Element) cells.item(i);
+            if (!address.equals(cell.getAttribute("r"))) continue;
+            var inline = cell.getElementsByTagNameNS(
+                    "http://schemas.openxmlformats.org/spreadsheetml/2006/main", "is");
+            if (inline.getLength() > 0) return inline.item(0).getTextContent();
+            var value = cell.getElementsByTagNameNS(
+                    "http://schemas.openxmlformats.org/spreadsheetml/2006/main", "v");
+            return value.getLength() > 0 ? value.item(0).getTextContent() : "";
+        }
+        return "";
     }
 }

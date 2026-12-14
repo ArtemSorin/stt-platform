@@ -26,7 +26,7 @@ class FinalizationTranscriberTest {
         Path pcm = directory.resolve("source.pcm"), wave = directory.resolve("source.wav"), journal = directory.resolve("events.jsonl");
         Files.write(pcm, new byte[32000]);
         ArchiveWave.write(pcm, wave, 1, 16000);
-        String prefix = "{\"sessionId\":\"" + id + "\",\"eventSequence\":0,\"audioSample\":0,\"attemptId\":1,\"type\":\"ready\",\"questionId\":\"Q1\"}\n"
+        String prefix = "{\"sessionId\":\"" + id + "\",\"eventSequence\":0,\"audioSample\":0,\"attemptId\":1,\"type\":\"ready\",\"questionId\":\"Q1\",\"questionText\":\"Вопрос сессии\",\"questionSequence\":8}\n"
                 + "{\"sessionId\":\"" + id + "\",\"eventSequence\":1,\"audioSample\":16000,\"attemptId\":1,\"type\":\"decision\",\"questionId\":\"Q1\",\"answerId\":1}\n";
         Files.writeString(journal, prefix + "{\"sessionId\":\"" + id + "\",\"eventSequence\":2,\"audioSample\":16000,\"attemptId\":1,\"type\":\"journal_complete\"}\n");
         var input = Json.tree("{\"schemaVersion\":1,\"sessionId\":\"" + id + "\",\"sampleRate\":16000,\"samples\":16000,\"channels\":1,\"testMode\":true,\"words\":[],\"roles\":[]}");
@@ -36,6 +36,9 @@ class FinalizationTranscriberTest {
         var result = new FinalizationTranscriber().transcribe(id, wave, journal, input, directory.resolve("output.pcm"), whisper);
         assertEquals("whisper", result.source());
         assertEquals("ответ", result.answers().get(0).get("text"));
+        assertEquals(1, result.askedQuestions().size());
+        assertEquals("Вопрос сессии", result.askedQuestions().get(0).text());
+        assertEquals(8L, result.askedQuestions().get(0).questionSequence());
         Files.writeString(journal, prefix);
         assertThrows(java.io.IOException.class, () -> new FinalizationTranscriber().transcribe(
                 id, wave, journal, input, directory.resolve("another.pcm"), whisper));

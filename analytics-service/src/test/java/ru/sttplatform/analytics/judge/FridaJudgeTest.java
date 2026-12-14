@@ -26,6 +26,7 @@ class FridaJudgeTest {
     private final List<String> paths = new CopyOnWriteArrayList<>();
     private final List<String> priorities = new CopyOnWriteArrayList<>();
     private final List<String> bodies = new CopyOnWriteArrayList<>();
+    private final List<String> promotions = new CopyOnWriteArrayList<>();
     private volatile int status = 200;
     private volatile long delayMs = 0;
     private volatile boolean wrapData = false;
@@ -46,6 +47,15 @@ class FridaJudgeTest {
             priorities.add(String.valueOf(exchange.getRequestHeaders().getFirst("X-Priority")));
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             bodies.add(body);
+            if ("/promote".equals(exchange.getRequestURI().getPath())) {
+                promotions.add(body);
+                byte[] promoted = "{\"state\":\"running\"}".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, promoted.length);
+                exchange.getResponseBody().write(promoted);
+                exchange.close();
+                return;
+            }
             try {
                 Thread.sleep(delayMs);
             } catch (InterruptedException ignored) {
@@ -78,12 +88,12 @@ class FridaJudgeTest {
     }
 
     @Test
-    void decision_goes_to_judge_endpoint_with_high_priority_and_returns_a_verdict() throws Exception {
+    void decision_goes_to_judge_endpoint_with_decision_priority_and_returns_a_verdict() throws Exception {
         FridaJudge judge = new FridaJudge(props(serve(), "sidecar", 2000, 3));
         Verdict v = get(judge.decide(input()));
         assertEquals(3, v.facts().size());
         assertEquals(List.of("/judge"), paths);
-        assertEquals(List.of("high"), priorities);
+        assertEquals(List.of("decision"), priorities);
     }
 
     @Test
@@ -91,7 +101,24 @@ class FridaJudgeTest {
         FridaJudge judge = new FridaJudge(props(serve(), "sidecar", 2000, 3));
         Verdict v = get(judge.score(input()));
         assertNotNull(v.completeness());
-        assertEquals(List.of("low"), priorities);
+        assertEquals(List.of("score"), priorities);
+    }
+
+    @Test
+    void decision_reuses_and_promotes_an_identical_in_flight_preview() throws Exception {
+        delayMs = 180;
+        FridaJudge judge = new FridaJudge(props(serve(), "sidecar", 2000, 3));
+        CompletableFuture<Verdict> preview = judge.preview(input());
+        CompletableFuture<Verdict> decision = judge.decide(input());
+        assertNotNull(preview);
+        assertEquals(3, get(preview).facts().size());
+        assertEquals(3, get(decision).facts().size());
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (promotions.isEmpty() && System.nanoTime() < deadline) Thread.sleep(5);
+        assertEquals(1L, paths.stream().filter("/judge"::equals).count(), "одинаковый текст считается один раз");
+        assertEquals(1, promotions.size(), "решение повышает ожидающую подсказку без второго расчёта");
+        assertEquals("preview", priorities.get(paths.indexOf("/judge")));
+        assertEquals(1L, judge.stats().get("cacheHits"));
     }
 
     @Test

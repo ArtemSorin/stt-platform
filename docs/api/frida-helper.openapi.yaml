@@ -49,6 +49,7 @@ paths:
       summary: Оценить один запрос
       parameters:
         - $ref: '#/components/parameters/Priority'
+        - $ref: '#/components/parameters/RequestKey'
       requestBody:
         $ref: '#/components/requestBodies/JudgeRequest'
       responses:
@@ -58,6 +59,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/JudgeResponse'
+        '204':
+          description: Ожидающая подсказка устарела и снята до запуска модели; отмена не является ошибкой оценки.
         '400':
           $ref: '#/components/responses/RequestError'
         '500':
@@ -95,6 +98,27 @@ paths:
           $ref: '#/components/responses/ServerError'
         default:
           $ref: '#/components/responses/RequestError'
+  /promote:
+    post:
+      tags: [Модель]
+      operationId: promoteFridaRequest
+      summary: Повысить приоритет уже ожидающего запроса
+      description: Для совпавшего запроса в очереди подсказка становится решением; активное вычисление не прерывается.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PromotionRequest'
+      responses:
+        '200':
+          description: Текущее состояние запроса (queued, running или missing)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PromotionResult'
+        '400':
+          $ref: '#/components/responses/RequestError'
   /check:
     post:
       tags: [Модель]
@@ -121,11 +145,20 @@ components:
       name: X-Priority
       in: header
       required: false
-      description: low ставит фоновую оценку после ожидающих решений; любое другое значение обрабатывается как high.
+      description: Приоритеты по убыванию — decision, score, preview. Новое решение и итоговая оценка снимают ожидающие устаревшие подсказки; high/low поддерживаются для старых клиентов.
       schema:
         type: string
-        enum: [high, low]
-        default: high
+        enum: [decision, preview, score, high, low]
+        default: decision
+    RequestKey:
+      name: X-Request-Key
+      in: header
+      required: false
+      description: Стабильный хеш тела запроса для повышения приоритета совпавшей подсказки.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
   requestBodies:
     JudgeRequest:
       required: true
@@ -219,8 +252,25 @@ components:
         errors: {type: integer, minimum: 0}
         avg_ms: {type: [number, 'null']}
         p95_ms: {type: [number, 'null']}
+        queue_wait_avg_ms: {type: [number, 'null']}
+        queue_wait_p95_ms: {type: [number, 'null']}
+        cancelled_previews: {type: integer, minimum: 0}
         state_max_tokens: {type: [integer, 'null']}
       required: [backend, model, requests, errors, avg_ms, p95_ms, state_max_tokens]
+      additionalProperties: false
+    PromotionRequest:
+      type: object
+      properties:
+        request_key: {type: string, minLength: 1, maxLength: 128}
+      required: [request_key]
+      additionalProperties: false
+    PromotionResult:
+      type: object
+      properties:
+        state:
+          type: string
+          enum: [queued, running, missing]
+      required: [state]
       additionalProperties: false
     CheckResult:
       type: object

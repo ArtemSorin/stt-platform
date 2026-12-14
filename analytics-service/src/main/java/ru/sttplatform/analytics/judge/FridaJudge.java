@@ -13,13 +13,15 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -44,14 +46,24 @@ public final class FridaJudge implements AnswerJudge {
     private final FridaPromptBuilder prompts;
     private final HttpClient http;
     private final URI endpoint;
-    private final Map<String, CompletableFuture<Verdict>> cache = new ConcurrentHashMap<>();
-    private final List<String> order = new ArrayList<>();
+    private final Map<String, CacheEntry> cache = new LinkedHashMap<>(16, 0.75f, true);
     private final AtomicInteger inFlight = new AtomicInteger();
     private final AtomicInteger consecutiveFailures = new AtomicInteger();
     private final AtomicLong brokenUntilMs = new AtomicLong();
     private final AtomicLong calls = new AtomicLong(), failures = new AtomicLong(), truncated = new AtomicLong(),
             totalMs = new AtomicLong(), cacheHits = new AtomicLong(), skippedPreviews = new AtomicLong();
     private final java.util.concurrent.ConcurrentLinkedQueue<Double> recent = new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+    private static final class CacheEntry {
+        final CompletableFuture<Verdict> future;
+        String priority;
+        boolean promotionRequested;
+
+        CacheEntry(CompletableFuture<Verdict> future, String priority) {
+            this.future = future;
+            this.priority = priority;
+        }
+    }
 
     /**
      * Создаёт клиент.
@@ -80,7 +92,7 @@ public final class FridaJudge implements AnswerJudge {
      */
     @Override
     public CompletableFuture<Verdict> decide(JudgeInput input) {
-        return run("d", input, prompts.decisionRequest(input), "high", props.requestTimeoutMs());
+        return run("d", input, prompts.decisionRequest(input), "decision", props.requestTimeoutMs());
     }
 
     /** Запускает предварительное решение, если фоновая оценка не занята.
@@ -93,7 +105,7 @@ public final class FridaJudge implements AnswerJudge {
             skippedPreviews.incrementAndGet();
             return null;
         }
-        return run("d", input, prompts.decisionRequest(input), "high", props.requestTimeoutMs());
+        return run("d", input, prompts.decisionRequest(input), "preview", props.requestTimeoutMs());
     }
 
     /** Ставит итоговую оценку в очередь низкого приоритета.
@@ -102,50 +114,76 @@ public final class FridaJudge implements AnswerJudge {
      */
     @Override
     public CompletableFuture<Verdict> score(JudgeInput input) {
-        return run("s", input, prompts.scoringRequest(input), "low", props.scoreTimeoutMs());
+        return run("s", input, prompts.scoringRequest(input), "score", props.scoreTimeoutMs());
     }
 
     private CompletableFuture<Verdict> run(String kind, JudgeInput input, Map<String, Object> request,
                                            String priority, int timeoutMs) {
-        if (!ready()) return CompletableFuture.failedFuture(new IllegalStateException("Модель оценки сейчас недоступна"));
         String key = kind + Json.write(request);
-        CompletableFuture<Verdict> hit = cache.get(key);
-        if (hit != null && hit.isDone() && !hit.isCompletedExceptionally() && !hit.isCancelled()) {
-            Verdict verdict = hit.getNow(null);
-            if ("d".equals(kind) && (verdict == null || !verdict.hasFacts())) {
-                cache.remove(key, hit); // неполное заключение не должно блокировать повторную попытку
-                hit = null;
+        String requestKey = requestKey(key);
+        CacheEntry entry;
+        boolean promote = false;
+        synchronized (cache) {
+            entry = cache.get(key);
+            if (entry != null && entry.future.isDone() && !entry.future.isCompletedExceptionally()
+                    && !entry.future.isCancelled()) {
+                Verdict verdict = entry.future.getNow(null);
+                if ("d".equals(kind) && (verdict == null || !verdict.hasFacts())) {
+                    cache.remove(key); // отменённая или неполная подсказка не должна блокировать решение.
+                    entry = null;
+                }
+            }
+            if (entry == null || entry.future.isCompletedExceptionally() || entry.future.isCancelled()) {
+                if (!ready()) return CompletableFuture.failedFuture(new IllegalStateException("Модель оценки сейчас недоступна"));
+                CompletableFuture<Verdict> future = send(request, input, priority, timeoutMs, requestKey);
+                entry = new CacheEntry(future, priority);
+                cache.put(key, entry);
+                CacheEntry created = entry;
+                future.whenComplete((verdict, error) -> {
+                    synchronized (cache) {
+                        if (error != null || ("d".equals(kind) && (verdict == null || !verdict.hasFacts())))
+                            cache.remove(key, created); // сбои, отмены и неполные решения остаются повторяемыми.
+                        trimCache();
+                    }
+                });
+                trimCache();
+            } else {
+                cacheHits.incrementAndGet();
+                if ("decision".equals(priority) && "preview".equals(entry.priority)
+                        && !entry.future.isDone() && !entry.promotionRequested
+                        && "sidecar".equals(props.protocol())) {
+                    entry.priority = "decision";
+                    entry.promotionRequested = true;
+                    promote = true;
+                }
             }
         }
-        if (hit != null && !(hit.isDone() && hit.isCompletedExceptionally())) {
-            cacheHits.incrementAndGet();
-            return hit;
+        if (promote) promoteRemote(requestKey);
+        return entry.future;
+    }
+
+    /** Удаляет только готовые записи: вытеснение работающего запроса могло бы запустить дубликат модели. */
+    private void trimCache() {
+        Iterator<Map.Entry<String, CacheEntry>> entries = cache.entrySet().iterator();
+        while (cache.size() > props.cacheSize() && entries.hasNext()) {
+            if (entries.next().getValue().future.isDone()) entries.remove();
         }
-        CompletableFuture<Verdict> future = send(request, input, priority, timeoutMs);
-        remember(key, future);
-        return future;
     }
 
-    private synchronized void remember(String key, CompletableFuture<Verdict> future) {
-        cache.put(key, future);
-        order.add(key);
-        while (order.size() > props.cacheSize()) cache.remove(order.remove(0));
-        future.whenComplete((v, e) -> {
-            if (e != null) cache.remove(key, future);   // сбои не кэшируем
-        });
-    }
-
-    private CompletableFuture<Verdict> send(Map<String, Object> request, JudgeInput input, String priority, int timeoutMs) {
+    private CompletableFuture<Verdict> send(Map<String, Object> request, JudgeInput input, String priority,
+                                            int timeoutMs, String requestKey) {
         Object body = "vllm".equals(props.protocol())
                 ? Json.map("model", props.model(), "data", request) : request;
-        HttpRequest http = HttpRequest.newBuilder(endpoint).timeout(Duration.ofMillis(timeoutMs))
-                .header("Content-Type", "application/json; charset=utf-8").header("X-Priority", priority)
-                .POST(HttpRequest.BodyPublishers.ofString(Json.write(body), StandardCharsets.UTF_8)).build();
+        HttpRequest.Builder builder = HttpRequest.newBuilder(endpoint).timeout(Duration.ofMillis(timeoutMs))
+                .header("Content-Type", "application/json; charset=utf-8").header("X-Priority", priority);
+        if ("sidecar".equals(props.protocol())) builder.header("X-Request-Key", requestKey);
+        HttpRequest http = builder.POST(HttpRequest.BodyPublishers.ofString(Json.write(body), StandardCharsets.UTF_8)).build();
         long started = System.nanoTime();
         inFlight.incrementAndGet();
         calls.incrementAndGet();
         return this.http.sendAsync(http, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
                 .thenApply(response -> {
+                    if (response.statusCode() == 204) return null; // сервер снял устаревшую подсказку до запуска модели.
                     if (response.statusCode() != 200)
                         throw new IllegalStateException("Модель вернула HTTP " + response.statusCode() + ": " + shorten(response.body()));
                     try {
@@ -165,6 +203,28 @@ public final class FridaJudge implements AnswerJudge {
                     if (e != null) onFailure(e);
                     else consecutiveFailures.set(0);
                 });
+    }
+
+    private String requestKey(String key) {
+        try {
+            return java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(key.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 недоступен", impossible);
+        }
+    }
+
+    /** Повышает приоритет уже ожидающего в Python-сервисе одинакового расчёта без второго POST /judge. */
+    private void promoteRemote(String requestKey) {
+        URI promoteEndpoint = URI.create(props.url().replaceAll("/+$", "") + "/promote");
+        HttpRequest promotion = HttpRequest.newBuilder(promoteEndpoint).timeout(Duration.ofSeconds(2))
+                .header("Content-Type", "application/json; charset=utf-8")
+                .POST(HttpRequest.BodyPublishers.ofString(Json.write(Json.map("request_key", requestKey)),
+                        StandardCharsets.UTF_8)).build();
+        http.sendAsync(promotion, HttpResponse.BodyHandlers.discarding()).whenComplete((response, error) -> {
+            if (error != null || response.statusCode() != 200)
+                log.debug("Не удалось повысить ожидающую подсказку FRIDA: {}", error == null ? response.statusCode() : error.toString());
+        });
     }
 
     private void record(long ms, Verdict verdict) {

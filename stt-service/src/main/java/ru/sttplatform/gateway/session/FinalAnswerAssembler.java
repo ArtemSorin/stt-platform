@@ -18,8 +18,20 @@ public final class FinalAnswerAssembler {
      * @param end конец в сэмплах
      * @param role определённая роль
      * @param source исходный канал
-     * @param model источник распознавания */
-    public record Word(String text, long start, long end, String role, String source, String model) {}
+     * @param model источник распознавания
+     * @param roleStatus степень подтверждения роли */
+    public record Word(String text, long start, long end, String role, String source, String model, String roleStatus) {
+        /** Создаёт слово с обычной подтверждённой или неизвестной ролью.
+         * @param text распознанный текст
+         * @param start начало в сэмплах
+         * @param end конец в сэмплах
+         * @param role роль говорящего
+         * @param source исходный канал
+         * @param model источник распознавания */
+        public Word(String text, long start, long end, String role, String source, String model) {
+            this(text, start, end, role, source, model, "confirmed");
+        }
+    }
     /** @param interval интервал ответа
      * @param text слова кандидата
      * @param warnings предупреждения о неоднозначных участках */
@@ -59,6 +71,9 @@ public final class FinalAnswerAssembler {
                 long midpoint = word.start() + (word.end() - word.start()) / 2;
                 if (midpoint < interval.start() || midpoint >= interval.end()) continue;
                 if (!"Кандидат".equals(word.role()) && !"Кандидат (резерв Vosk)".equals(word.role())) continue;
+                if ("fallback".equals(word.roleStatus())
+                        && !warnings.contains("Для части ответа использован резерв диаризации без подтверждения роли"))
+                    warnings.add("Для части ответа использован резерв диаризации без подтверждения роли");
                 if (word.start() < interval.start() || word.end() > interval.end())
                     if (!warnings.contains("Слово пересекает границу ответа")) warnings.add("Слово пересекает границу ответа");
                 if (word.text() != null && !word.text().isBlank()) text.add(word.text().strip());

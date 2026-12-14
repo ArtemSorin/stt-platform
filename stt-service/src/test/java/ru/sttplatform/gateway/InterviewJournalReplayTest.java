@@ -7,6 +7,24 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class InterviewJournalReplayTest {
+    @Test void confirmed_questions_keep_order_and_identical_text_from_distinct_events(@TempDir Path dir) throws Exception {
+        Path path = dir.resolve("questions.jsonl");
+        try (var journal = new InterviewEventJournal(path, "s", 32)) {
+            journal.append("question_issued", 0, Map.of("attemptId", 0, "questionId", "cancelled"));
+            journal.append("ready", 10, Map.of("attemptId", 1, "questionId", "Q1", "questionText", "Одинаковый вопрос", "questionSequence", 4));
+            journal.append("ready", 20, Map.of("attemptId", 2, "questionId", "Q2", "questionText", "Одинаковый вопрос", "questionSequence", 7));
+            journal.append("ready", 30, Map.of("attemptId", 3, "questionId", "Q2", "followUpId", "F1"));
+            journal.append("journal_complete", 40, Map.of("attemptId", 3));
+        }
+        var asked = new InterviewJournalReplay().readAskedQuestions(path, "s", 40);
+        assertEquals(java.util.List.of("Q1", "Q2", "Q2"), asked.stream().map(InterviewJournalReplay.AskedQuestion::questionId).toList());
+        assertEquals("Одинаковый вопрос", asked.get(0).text());
+        assertEquals("Одинаковый вопрос", asked.get(1).text());
+        assertEquals(7L, asked.get(1).questionSequence());
+        assertEquals("F1", asked.get(2).followUpId());
+        assertNull(asked.get(2).text());
+    }
+
     @Test void reconstructs_retracted_answer_and_next_question(@TempDir Path dir) throws Exception {
         Path path = dir.resolve("events.jsonl");
         try (var log = new InterviewEventJournal(path, "s", 32)) {

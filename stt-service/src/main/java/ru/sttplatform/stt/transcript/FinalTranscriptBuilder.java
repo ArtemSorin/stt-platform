@@ -19,8 +19,18 @@ public final class FinalTranscriptBuilder {
     /** @param start начало интервала в сэмплах
      * @param end конец интервала
      * @param role подтверждённая роль
-     * @param speaker идентификатор голоса диаризации */
-    public record SpeakerSpan(long start, long end, String role, String speaker) {}
+     * @param speaker идентификатор голоса диаризации
+     * @param fallback роль взята из аварийного резерва без подтверждения диаризацией */
+    public record SpeakerSpan(long start, long end, String role, String speaker, boolean fallback) {
+        /** Создаёт обычный сегмент с подтверждённой диаризацией.
+         * @param start начало интервала в сэмплах
+         * @param end конец интервала
+         * @param role подтверждённая роль
+         * @param speaker идентификатор голоса диаризации */
+        public SpeakerSpan(long start, long end, String role, String speaker) {
+            this(start, end, role, speaker, false);
+        }
+    }
 
     /** Создаёт строки таймлайна только из итогового прохода Whisper.
      * @param source исходная синхронная запись
@@ -46,6 +56,7 @@ public final class FinalTranscriptBuilder {
         for (PostInterviewWhisper.Word word : words) {
             if (echoes.contains(word)) continue;
             String role, speaker;
+            boolean fallback = false;
             if (testMode) { role = "Кандидат"; speaker = "test-candidate"; }
             else if (word.channel() == 1) { role = "Интервьюер 1"; speaker = "local-microphone"; }
             else {
@@ -78,11 +89,12 @@ public final class FinalTranscriptBuilder {
                             ? interviewers.get(bestSpan.speaker()) : bestSpan.role();
                     if (!"Кандидат".equals(role) && !role.startsWith("Интервьюер ")) role = "Не определено";
                     speaker = bestSpan.speaker();
+                    fallback = bestSpan.fallback();
                 }
             }
             result.add(Json.map("word", word.text(), "word_id", "whisper:full:" + word.channel() + ":" + result.size(),
                     "start", Json.round(word.start() / (double) RATE, 3), "end", Json.round(word.end() / (double) RATE, 3),
-                    "role", role, "role_status", "Не определено".equals(role) ? "unknown" : "confirmed",
+                    "role", role, "role_status", "Не определено".equals(role) ? "unknown" : fallback ? "fallback" : "confirmed",
                     "source", testMode ? "test" : word.channel() == 0 ? "system" : "microphone",
                     "speaker_id", speaker, "model", "whisper", "status", "final", "confidence", word.confidence()));
         }

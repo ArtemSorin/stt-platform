@@ -24,24 +24,23 @@ class OrchestratorTest {
     }
 
     @Test
-    void quiet_leading_frame_waits_when_next_frame_has_unconfirmed_voice() {
+    void a_later_unknown_frame_does_not_hold_a_confirmed_current_frame() {
         byte[] quiet = { (byte) 185, 0, (byte) 185, 0 };
         byte[] speech = {0x10, 0x27, 0x10, 0x27};
         assertFalse(Orchestrator.awaitsVoiceRole(10, quiet, List.of()));
-        assertTrue(Orchestrator.awaitsRoleWithLookahead(10, quiet, speech, List.of()));
-        assertFalse(Orchestrator.awaitsRoleWithLookahead(10, quiet, speech,
+        assertTrue(Orchestrator.awaitsVoiceRole(10, speech, List.of()));
+        assertFalse(Orchestrator.awaitsVoiceRole(10, speech,
                 List.of(new Orchestrator.VoiceSpan(10, 14, "Кандидат", "1", false))));
-        assertFalse(Orchestrator.awaitsRoleWithLookahead(10, quiet, null, List.of()));
     }
 
     @Test
-    void separate_candidate_audio_survives_an_overlapping_interviewer_span() {
+    void other_voice_is_excluded_from_candidate_audio_in_both_channel_modes() {
         byte[] system = {1, 1, 2, 2, 3, 3, 4, 4};
         var spans = List.of(new Orchestrator.VoiceSpan(10, 14, "Кандидат", "candidate", false),
                 new Orchestrator.VoiceSpan(11, 13, "Интервьюер 1", "other", false));
-        assertArrayEquals(system, Orchestrator.gateCandidateAudio(10, system, spans, 10, true));
-        assertArrayEquals(new byte[]{1, 1, 0, 0, 0, 0, 4, 4},
-                Orchestrator.gateCandidateAudio(10, system, spans, 10, false));
+        byte[] expected = {1, 1, 0, 0, 0, 0, 4, 4};
+        assertArrayEquals(expected, Orchestrator.gateCandidateAudio(10, system, spans, 10, true));
+        assertArrayEquals(expected, Orchestrator.gateCandidateAudio(10, system, spans, 10, false));
     }
 
     @Test
@@ -74,11 +73,14 @@ class OrchestratorTest {
     @Test
     void live_whisper_accepts_only_confirmed_candidate_words() {
         var orchestrator = mock(Orchestrator.class, CALLS_REAL_METHODS);
+        ReflectionTestUtils.setField(orchestrator, "omittedAudioRanges",
+                List.of(new Orchestrator.SampleRange(2_000, 3_000)));
         ReflectionTestUtils.setField(orchestrator, "spans", List.of(
                 new Orchestrator.VoiceSpan(0, 16_000, "Кандидат", "candidate", false),
                 new Orchestrator.VoiceSpan(16_000, 32_000, "Интервьюер 2", "other", false),
                 new Orchestrator.VoiceSpan(32_000, 48_000, "Кандидат", "candidate", true)));
         assertTrue(Boolean.TRUE.equals(ReflectionTestUtils.invokeMethod(orchestrator, "confirmedCandidateWord", 100L, 1000L)));
+        assertFalse(Boolean.TRUE.equals(ReflectionTestUtils.invokeMethod(orchestrator, "confirmedCandidateWord", 2_500L, 2_900L)));
         assertFalse(Boolean.TRUE.equals(ReflectionTestUtils.invokeMethod(orchestrator, "confirmedCandidateWord", 17_000L, 18_000L)));
         assertFalse(Boolean.TRUE.equals(ReflectionTestUtils.invokeMethod(orchestrator, "confirmedCandidateWord", 33_000L, 34_000L)));
     }

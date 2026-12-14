@@ -129,6 +129,9 @@ paths:
       tags: [Внутренний архив]
       operationId: scoreFinalizationWithReport
       summary: Сформировать XLSX и структурированный отчёт в одной попытке
+      description: >-
+        Использует итоговые ответы и сохранённую версию банка. Для Java-банка строит книгу по шаблону IT One,
+        передавая финальный текст FRIDA; оценки без достаточных данных остаются пустыми.
       parameters:
         - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
         - {name: X-Internal-Token, in: header, required: true, schema: {type: string}}
@@ -145,7 +148,7 @@ paths:
                 answers: {type: array, items: {type: object}}
       responses:
         '200':
-          description: XLSX в base64 и оценки для интерфейса
+          description: XLSX в base64 и оценки для интерфейса; опубликованный набор байтов использует существующие типы артефактов.
           content:
             application/json:
               schema:
@@ -328,7 +331,7 @@ paths:
             type: string
       responses:
         '200':
-          description: Отчёт собеседования
+          description: Сохранённый XLSX. Для Java-банка новые отчёты используют шаблон IT One; ранее созданные файлы выдаются без изменений.
           headers:
             Content-Disposition:
               schema: {type: string}

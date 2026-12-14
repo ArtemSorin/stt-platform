@@ -193,8 +193,15 @@ public final class FinalizationWorker implements ApplicationRunner, AutoCloseabl
         var decoded = new FinalizationTranscriber().transcribe(id, wave, journal,
                 Json.MAPPER.readTree(replay.toFile()), dir.resolve("audio.pcm"), whisper, allowVoskFallback);
         checkLease(leaseLost);
+        var scoringInput = new java.util.LinkedHashMap<String, Object>();
+        scoringInput.put("transcriptSource", decoded.source());
+        scoringInput.put("answers", decoded.answers());
+        // Журналы прежней версии не содержат показанного текста и не позволяют
+        // достоверно восстановить последовательность по новому контракту.
+        if (hasCompleteQuestionTexts(decoded.askedQuestions()))
+            scoringInput.put("askedQuestions", decoded.askedQuestions());
         var score = requestBytes("POST", "/internal/finalization/" + id + "/score-with-report",
-                Json.write(Map.of("transcriptSource", decoded.source(), "answers", decoded.answers())), leaseToken);
+                Json.write(scoringInput), leaseToken);
         if (score.statusCode() / 100 != 2) throw new IOException("Оценка вернула HTTP " + score.statusCode());
         JsonNode scored = Json.MAPPER.readTree(score.body());
         if (!scored.path("xlsx").isTextual() || !scored.path("report").path("report").isObject())
@@ -210,6 +217,15 @@ public final class FinalizationWorker implements ApplicationRunner, AutoCloseabl
         stage(id, leaseToken, "transcript_timed_md", sessionDir.resolve("transcripts/transcript-timed.md"), artifacts);
         stage(id, leaseToken, "transcripts_zip", sessionDir.resolve("transcripts/transcripts.zip"), artifacts);
         return Json.MAPPER.valueToTree(Map.of("interviewId", id, "transcriptSource", decoded.source(), "artifacts", artifacts));
+    }
+
+    static boolean hasCompleteQuestionTexts(List<ru.sttplatform.gateway.session.InterviewJournalReplay.AskedQuestion> questions)
+            throws IOException {
+        boolean hasText = questions.stream().anyMatch(question -> question.text() != null && !question.text().isBlank());
+        boolean allHaveText = questions.stream().allMatch(question -> question.text() != null && !question.text().isBlank());
+        if (hasText && !allHaveText)
+            throw new IOException("Журнал содержит неполные формулировки заданных вопросов");
+        return allHaveText;
     }
 
     private void stage(String id, String leaseToken, String kind, Path file, List<Map<String, Object>> artifacts) throws Exception {
