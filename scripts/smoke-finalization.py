@@ -108,7 +108,7 @@ def main():
                 question_cells = [
                     cell_text(questions, cell.get("r"))
                     for cell in questions.findall(f".//{{{XLSX_NS}}}c")
-                    if re.fullmatch(r"E[1-9]\d*", cell.get("r", ""))
+                    if cell.get("t") == "inlineStr" and re.fullmatch(r"E[1-9]\d*", cell.get("r", ""))
                 ]
                 labels = [value for value in question_cells if value]
                 if len(labels) < 50:
