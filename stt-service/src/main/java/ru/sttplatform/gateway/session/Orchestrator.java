@@ -70,13 +70,32 @@ public final class Orchestrator implements AutoCloseable {
         } catch (Exception error) { log.error("Не удалось подготовить данные повтора для архива", error); }
     }
 
+    private final String transcriptionMode;
+    private final SystemLiveCoverage systemLiveCoverage = new SystemLiveCoverage();
+    private volatile boolean liveAsrDegraded;
+    private boolean transcriptHybrid;
+
+    private boolean hybridRequested() { return "hybrid".equals(transcriptionMode); }
+
+    private void degradeLiveAsr(String detail) {
+        systemLiveCoverage.invalidate();
+        if (!liveAsrDegraded) logQuietly(Json.map("type", "live_asr_degraded", "error", detail));
+        liveAsrDegraded = true;
+    }
+
+    private synchronized Map<String, Object> replayTranscriptInput() {
+        return Json.map("schemaVersion", 1, "sessionId", sessionId, "channels", separateChannels ? 2 : 1,
+                "sampleRate", RATE, "samples", capturedSamples, "testMode", testMode,
+                "transcriptionMode", transcriptionMode, "systemLiveCoverage", systemLiveCoverage.snapshot(capturedSamples),
+                "words", finalWords.stream().map(LinkedHashMap::new).toList(),
+                "roles", finalDiarizationSpans, "voskAnswerText", new LinkedHashMap<>(voskAnswerText));
+    }
+
     private void queueReplayInputs(boolean requireJournal) throws java.io.IOException {
         if (archiveQueue == null) throw new java.io.IOException("Очередь архива не настроена");
         UUID id = UUID.fromString(sessionId);
         Path input = directory.resolve("archive-inputs.json");
-        Json.MAPPER.writeValue(input.toFile(), Json.map("schemaVersion", 1, "sessionId", sessionId, "channels", separateChannels ? 2 : 1,
-                "sampleRate", RATE, "samples", capturedSamples, "testMode", testMode,
-                "words", finalWords, "roles", finalDiarizationSpans, "voskAnswerText", voskAnswerText));
+        Json.MAPPER.writeValue(input.toFile(), replayTranscriptInput());
         archiveQueue.submit(id, "replay_inputs_json", input);
         for (String name : List.of("interview-events", "stt-events", "timeline-events")) {
             Path journalPath = directory.resolve(name + ".jsonl");
@@ -345,6 +364,17 @@ public final class Orchestrator implements AutoCloseable {
                         IntegrationProperties integrationProps, NemotronAsrClient whisperClient,
                         boolean testMode, String candidateName, boolean separateChannels,
                         Path spoolDirectory, boolean deferredFinalReport) throws java.io.IOException {
+        this(directory, sttBaseUrl, analyticsBaseUrl, sessionId, whisperEnabled, integrationProps, whisperClient,
+                testMode, candidateName, separateChannels, spoolDirectory, deferredFinalReport, "full");
+    }
+
+    /** Fixes the finalization mode before opening any asynchronous ASR connection. */
+    public Orchestrator(Path directory, String sttBaseUrl, String analyticsBaseUrl, String sessionId,
+                        boolean whisperEnabled, IntegrationProperties integrationProps, NemotronAsrClient whisperClient,
+                        boolean testMode, String candidateName, boolean separateChannels, Path spoolDirectory,
+                        boolean deferredFinalReport, String transcriptionMode) throws java.io.IOException {
+        this.transcriptionMode = deferredFinalReport && separateChannels && !testMode && "hybrid".equals(transcriptionMode)
+                ? "hybrid" : "full";
         this.deferredFinalReport = deferredFinalReport;
         this.directory = directory;
         this.sessionId = sessionId;
@@ -411,6 +441,10 @@ public final class Orchestrator implements AutoCloseable {
 
     private void onPeerClosed(String worker, String message) {
         if (closed || finishing) return;
+        if ("vosk-system".equals(worker) && hybridRequested()) {
+            degradeLiveAsr(message);
+            return;
+        }
         failure = message;
         logQuietly(Json.map("type", "bridge_error", "worker", worker, "error", message));
     }
@@ -451,6 +485,10 @@ public final class Orchestrator implements AutoCloseable {
                     peer.sendAudio(block);
                 }
             } catch (Throwable error) {
+                if (hybridRequested() && queue == sttQueue) {
+                    degradeLiveAsr(name + ": " + error);
+                    return;
+                }
                 failure = name + ": " + error;
                 logQuietly(Json.map("type", "bridge_error", "worker", name, "error", failure));
             }
@@ -545,11 +583,14 @@ public final class Orchestrator implements AutoCloseable {
     private void submitSystem(long firstSample, byte[] block, boolean recordMono, boolean candidateEnabled) {
         if (closed || finishing) return;
         if (firstSample != capturedSamples) throw new IllegalStateException("Разрыв общей шкалы аудиосэмплов.");
-        if (!sttQueue.offer(block)) {
+        if (!liveAsrDegraded && !sttQueue.offer(block)) {
             sttQueueOverflowCount++;
-            failure = "Очередь Nemotron ASR переполнена; STT отстаёт от захвата.";
             logQuietly(Json.map("type", "stt_overflow", "audio_start_s", firstSample / (double) RATE));
-            throw new IllegalStateException(failure);
+            if (hybridRequested()) degradeLiveAsr("Очередь ASR переполнена");
+            else {
+                failure = "Очередь Nemotron ASR переполнена; STT отстаёт от захвата.";
+                throw new IllegalStateException(failure);
+            }
         }
         if (testMode && candidateEnabled) {
             long end = firstSample + block.length / 2L;
@@ -1052,9 +1093,20 @@ public final class Orchestrator implements AutoCloseable {
     private synchronized void onStt(String source, JsonNode data) {
         if (closed) return;
         String type = data.path("type").asText();
+        if ("error".equals(type)) {
+            if (hybridRequested()) degradeLiveAsr(data.path("message").asText("Ошибка потока ASR"));
+            return;
+        }
+        if ("final".equals(type) && data.has("eofAcknowledgedSamples")) {
+            var samples = data.path("eofAcknowledgedSamples");
+            systemLiveCoverage.acknowledge(samples.isIntegralNumber() && samples.canConvertToLong() ? samples.asLong() : -1);
+            // The marker follows all final words and does not itself describe an utterance.
+            return;
+        }
         if (!"partial".equals(type) && !"final".equals(type)) return;
         String text = data.path("text").asText("");
         if ("final".equals(type) && !text.isBlank()) {
+            if (!data.path("words").isArray() || data.path("words").isEmpty()) systemLiveCoverage.invalidate();
             if (mixedTranscript.length() > 0) mixedTranscript.append(' ');
             mixedTranscript.append(text);
         }
@@ -1559,6 +1611,7 @@ public final class Orchestrator implements AutoCloseable {
                         .map(range -> Json.map("start_sample", range.start(), "end_sample", range.end())).toList(),
                 "timeline_words", new ArrayList<>(words.subList(from, words.size())),
                 "whisper_state", whisperState, "bridge_error", failure,
+                "transcription_mode", transcriptionMode, "system_live_degraded", liveAsrDegraded,
                 "transcript_progress", postprocessStarted ? Json.map("done", transcriptChunksDone, "total", transcriptChunksTotal) : null);
     }
 
@@ -1619,20 +1672,27 @@ public final class Orchestrator implements AutoCloseable {
         }
         archiveCapturedAudio();
         try {
-            signalEnd(sttQueue, sttWorker, "Vosk");
-            sttWorker.join(30_000);
-            if (sttWorker.isAlive()) {
-                failure = "Очередь Nemotron ASR не успела завершиться за 30 секунд.";
+            if (liveAsrDegraded) {
+                // In hybrid mode audio capture continued independently. Do not mix discontinuous live offsets.
                 sttWorker.interrupt();
-            }
-            if (!sttWorker.isAlive()) {
-                stt.sendText("eof");
-                if (!stt.awaitClosed(10))
-                    failure = "Vosk не подтвердил окончание одного из потоков.";
+            } else {
+                signalEnd(sttQueue, sttWorker, "Nemotron ASR");
+                sttWorker.join(30_000);
+                if (sttWorker.isAlive()) {
+                    asrFinishFailure("Очередь Nemotron ASR не успела завершиться за 30 секунд.");
+                    sttWorker.interrupt();
+                }
+                if (!sttWorker.isAlive() && !liveAsrDegraded) {
+                    systemLiveCoverage.requestEof();
+                    stt.sendText("eof");
+                    if (!stt.awaitClosed(10))
+                        asrFinishFailure("Nemotron ASR не подтвердил окончание потока.");
+                    else if (stt.failure() != null) systemLiveCoverage.invalidate();
+                }
             }
         } catch (Throwable error) {
             if (error instanceof InterruptedException) Thread.currentThread().interrupt();
-            failure = "Ошибка завершения очередей STT: " + error;
+            asrFinishFailure("Ошибка завершения очередей STT: " + error);
         }
         if (deferredFinalReport) {
             finishDeferred();
@@ -1670,6 +1730,11 @@ public final class Orchestrator implements AutoCloseable {
         } else if (audioSpool == null && transcriptError == null)
             transcriptError = "Nemotron ASR выключен: полная транскрипция недоступна.";
         synchronized (this) { writeSummary(reportReceived.getCount() == 0 && failure == null); }
+    }
+
+    private void asrFinishFailure(String message) {
+        if (hybridRequested()) degradeLiveAsr(message);
+        else failure = message;
     }
 
     private void archiveCapturedAudio() {
@@ -1730,7 +1795,8 @@ public final class Orchestrator implements AutoCloseable {
                 }
             } else if (transcriptError == null) transcriptError = "Nemotron ASR выключен: полная транскрипция недоступна.";
             boolean fallback = fullTranscriptWords == null;
-            String finalSource = fallback ? "nemotron_stream" : transcriptFallback ? "mixed" : "nemotron_batch";
+            String finalSource = fallback ? "nemotron_stream" : transcriptFallback ? "mixed"
+                    : transcriptHybrid ? "nemotron_hybrid" : "nemotron_batch";
             // Частично распознанная запись сохраняет слова обоих распознавателей.
             List<Map<String, Object>> rows = fallback ? finalWords : fullTranscriptWords;
             List<FinalAnswerAssembler.Word> words = new ArrayList<>();
@@ -1792,13 +1858,16 @@ public final class Orchestrator implements AutoCloseable {
                         Math.max(1, Math.min(RATE / 5L, (last - first) / 2)), String.valueOf(row.get("word"))));
             }
         }
+        PostInterviewAsr.HybridInput hybrid = hybridRequested()
+                ? PostInterviewAsr.HybridInput.from(Json.MAPPER.valueToTree(replayTranscriptInput()), audioSpool.samples()) : null;
         PostInterviewAsr.Result result = new PostInterviewAsr(audioSpool).transcribe(evidence, whisperClient,
                 (done, total) -> {
                     transcriptChunksDone = done;
                     transcriptChunksTotal = total;
                     try { if (transcriptTiming != null) transcriptTiming.progress(done); }
                     catch (Exception error) { log.warn("Не удалось измерить время канала: {}", error.toString()); }
-                });
+                }, hybrid);
+        transcriptHybrid = result.hybrid();
         if (deferredFinalReport && result.words().isEmpty() && !result.gaps().isEmpty())
             throw new java.io.IOException("Nemotron ASR не распознал ни один канал; итоговая транскрипция недоступна");
         List<Map<String, Object>> rows = new FinalTranscriptBuilder().build(audioSpool, result.words(), roles, testMode);
@@ -1853,7 +1922,7 @@ public final class Orchestrator implements AutoCloseable {
     private void signalEnd(ArrayBlockingQueue<byte[]> queue, Thread worker, String name) throws InterruptedException {
         if (!worker.isAlive()) return;
         if (!queue.offer(END, 5, TimeUnit.SECONDS)) {
-            failure = "Не удалось закрыть очередь " + name + ": worker не освобождает место.";
+            asrFinishFailure("Не удалось закрыть очередь " + name + ": worker не освобождает место.");
             worker.interrupt();
         }
     }

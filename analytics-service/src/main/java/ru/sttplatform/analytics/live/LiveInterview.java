@@ -133,6 +133,7 @@ public final class LiveInterview {
     private boolean finalizationPrepared;
     private boolean finalUsesVosk;
     private boolean finalUsesNemotron;
+    private boolean finalUsesNemotronHybrid;
     private boolean finalUsesNemotronStream;
     private boolean finalUsesMixed;
     private volatile boolean finalScoringIncomplete;
@@ -524,11 +525,12 @@ public final class LiveInterview {
             throw new IllegalStateException("Источник итогового текста сейчас не принимается");
         if (!"whisper".equals(source) && !"vosk".equals(source) && !"mixed".equals(source)
                 && !"vosk_fallback".equals(source) && !"nemotron_stream_fallback".equals(source)
-                && !"nemotron_batch".equals(source) && !"nemotron_stream".equals(source))
+                && !"nemotron_batch".equals(source) && !"nemotron_hybrid".equals(source) && !"nemotron_stream".equals(source))
             throw new IllegalArgumentException("Неизвестный источник итогового текста");
         if ("vosk".equals(source) || "vosk_fallback".equals(source)) finalUsesVosk = true;
         if ("mixed".equals(source)) finalUsesMixed = true;
         if ("nemotron_batch".equals(source)) finalUsesNemotron = true;
+        if ("nemotron_hybrid".equals(source)) finalUsesNemotronHybrid = true;
         if ("nemotron_stream".equals(source) || "nemotron_stream_fallback".equals(source)) finalUsesNemotronStream = true;
     }
 
@@ -576,13 +578,14 @@ public final class LiveInterview {
         if (!interview.matchesAnswer(ref, questionId, followUpId))
             throw new IllegalArgumentException("Ответ не соответствует заданному вопросу");
         if (!"whisper".equals(source) && !"vosk".equals(source) && !"mixed".equals(source)
-                && !"nemotron_batch".equals(source) && !"nemotron_stream".equals(source))
+                && !"nemotron_batch".equals(source) && !"nemotron_hybrid".equals(source) && !"nemotron_stream".equals(source))
             throw new IllegalArgumentException("Неизвестный источник ответа");
         if (text == null || text.length() > 12000) throw new IllegalArgumentException("Недопустимый размер ответа");
         if (!finalAnswerIds.add(id)) throw new IllegalArgumentException("Итоговый ответ уже получен");
         if ("vosk".equals(source)) finalUsesVosk = true;
         if ("mixed".equals(source)) finalUsesMixed = true;
         if ("nemotron_batch".equals(source)) finalUsesNemotron = true;
+        if ("nemotron_hybrid".equals(source)) finalUsesNemotronHybrid = true;
         if ("nemotron_stream".equals(source) || "nemotron_stream_fallback".equals(source)) finalUsesNemotronStream = true;
         finalTranscriptIncomplete |= transcriptIncomplete;
         interview.replaceFinalAnswer(ref, normalizer.normalize(text, false), normalizer.normalize(text, true),
@@ -999,7 +1002,7 @@ public final class LiveInterview {
             }
         }
         Map<String, String> reportSettings = new LinkedHashMap<>(settings);
-        if (deferredFinalReport) reportSettings.put("Источник итогового текста", finalUsesNemotronStream ? "Nemotron ASR: потоковый резерв" : finalUsesVosk ? "Резервная транскрипция из архива" : finalUsesMixed ? "Итоговая транскрипция с резервными участками" : finalUsesNemotron ? "Nemotron ASR: полный проход" : "Итоговая транскрипция");
+        if (deferredFinalReport) reportSettings.put("Источник итогового текста", finalUsesNemotronStream ? "Nemotron ASR: потоковый резерв" : finalUsesVosk ? "Резервная транскрипция из архива" : finalUsesMixed ? "Итоговая транскрипция с резервными участками" : finalUsesNemotronHybrid ? "Nemotron ASR: системный звук из потока, микрофон из записи" : finalUsesNemotron ? "Nemotron ASR: полный проход" : "Итоговая транскрипция");
         if (deferredFinalReport && finalScoringIncomplete)
             reportSettings.put("Состояние оценки FRIDA", "Неполная оценка; используются резервные правила");
         if (deferredFinalReport && finalReferencesMissing)
@@ -1010,7 +1013,7 @@ public final class LiveInterview {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("type", "report");
         if (deferredFinalReport) {
-            m.put("transcriptSource", finalUsesNemotronStream ? "nemotron_stream_fallback" : finalUsesVosk ? "vosk_fallback" : finalUsesMixed ? "mixed" : finalUsesNemotron ? "nemotron_batch" : "whisper");
+            m.put("transcriptSource", finalUsesNemotronStream ? "nemotron_stream_fallback" : finalUsesVosk ? "vosk_fallback" : finalUsesMixed ? "mixed" : finalUsesNemotronHybrid ? "nemotron_hybrid" : finalUsesNemotron ? "nemotron_batch" : "whisper");
             m.put("scoringIncomplete", finalScoringIncomplete);
             m.put("transcriptIncomplete", finalTranscriptIncomplete);
             m.put("referencesMissing", finalReferencesMissing);

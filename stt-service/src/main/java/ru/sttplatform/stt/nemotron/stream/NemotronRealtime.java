@@ -39,7 +39,7 @@ public final class NemotronRealtime implements WebSocket.Listener, AutoCloseable
     private boolean eofSent;
 
     public record Word(String word, double start, double end, Double confidence) {}
-    public record Event(String type, String text, List<Word> words, boolean flush, boolean eof) {}
+    public record Event(String type, String text, List<Word> words, boolean flush, boolean eof, long acknowledgedSamples) {}
     private record Commit(long samples, boolean eof, CompletableFuture<Void> acknowledged) {}
 
     public NemotronRealtime(HttpClient client, String endpoint, String language,
@@ -146,10 +146,10 @@ public final class NemotronRealtime implements WebSocket.Listener, AutoCloseable
         if (type.endsWith(".delta")) {
             partial = message.has("transcript") ? message.path("transcript").asText()
                     : partial + message.path("delta").asText();
-            output.accept(new Event("partial", partial, timedWords(message), false, false));
+            output.accept(new Event("partial", partial, timedWords(message), false, false, -1));
         } else if (type.endsWith(".completed")) {
             partial = "";
-            output.accept(new Event("final", message.path("transcript").asText(), timedWords(message), false, false));
+            output.accept(new Event("final", message.path("transcript").asText(), timedWords(message), false, false, -1));
         } else if ("input_audio_buffer.committed".equals(type)) {
             Commit commit = commits.pollFirst();
             if (commit == null) throw new IllegalStateException("Неожиданное подтверждение Nemotron ASR");
@@ -157,7 +157,7 @@ public final class NemotronRealtime implements WebSocket.Listener, AutoCloseable
             partial = "";
             commit.acknowledged().complete(null);
             // Upstream отправляет распознанные слова до отдельного подтверждения commit.
-            output.accept(new Event("final", "", List.of(), !commit.eof(), commit.eof()));
+            output.accept(new Event("final", "", List.of(), !commit.eof(), commit.eof(), commit.samples()));
         } else if ("error".equals(type)) {
             fail(new IllegalStateException(message.path("error").path("message").asText("Ошибка Nemotron ASR")));
         }

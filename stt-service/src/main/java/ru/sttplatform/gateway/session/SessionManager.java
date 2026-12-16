@@ -209,7 +209,8 @@ public class SessionManager {
             a.orchestrator = new Orchestrator(Path.of(props.outputDir()).toAbsolutePath().normalize()
                     .resolve(LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")) + "-" + a.id.substring(0, 8)),
                     props.sttUrl(), props.analyticsUrl(), a.id, whisperClient.configured(), integrationProps,
-                    whisperClient, false, "", "channels".equals(audioMode), Path.of(props.audioSpoolDir()), deferredFinalReport);
+                    whisperClient, false, "", "channels".equals(audioMode), Path.of(props.audioSpoolDir()),
+                    deferredFinalReport, props.transcriptionMode());
             a.orchestrator.setArchiveQueue(archiveQueue);
             a.orchestrator.setBackgroundFinalization(backgroundFinalization);
             a.audioMode = audioMode;

@@ -78,6 +78,7 @@ public class SttWebSocketHandler extends AbstractWebSocketHandler {
     private void sendEvent(WebSocketSession session, NemotronRealtime.Event event) {
         var result = Json.map("type", event.type(), "text", event.text(), "words", event.words());
         if (event.flush()) result.put("flush", true);
+        if (event.eof()) result.put("eofAcknowledgedSamples", event.acknowledgedSamples());
         try {
             synchronized (session) {
                 if (!session.isOpen()) return;

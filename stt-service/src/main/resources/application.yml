@@ -23,6 +23,7 @@ diarization:
   settle-seconds: 0.64
 
 gateway:
+  transcription-mode: ${FINAL_TRANSCRIPTION_MODE:full}
   stt-url: ${STT_URL:http://127.0.0.1:8080}
   analytics-url: ${ANALYTICS_URL:http://127.0.0.1:8083}
   output-dir: ${GATEWAY_OUTPUT:./runs/integrated}
