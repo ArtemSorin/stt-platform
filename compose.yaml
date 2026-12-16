@@ -88,6 +88,8 @@ services:
     build:
       context: stt-service/nemotron-asr
       target: cpu
+      args:
+        NEMO_CPU_AVX2: ${NEMO_CPU_AVX2:-ON}
     environment:
       NEMOTRON_ASR_THREADS: ${NEMOTRON_ASR_THREADS:-4}
       NEMOTRON_ASR_LANGUAGE: ${NEMOTRON_ASR_LANGUAGE:-ru-RU}

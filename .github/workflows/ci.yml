@@ -139,6 +139,17 @@ jobs:
       - name: Build remaining native application images
         run: docker compose build analytics nemotron-asr frida finalization-worker
 
+  amd-image-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Vulkan images without requiring GPU access on the runner
+        run: |
+          docker build --build-arg NEMO_DIAR_BACKEND=vulkan -f stt-service/Dockerfile -t stt-amd:ci .
+          docker build --target amd -t stt-asr-amd:ci stt-service/nemotron-asr
+          docker run --rm --entrypoint sh stt-amd:ci -ec 'test -r /usr/share/vulkan/icd.d/radeon_icd.json'
+          docker run --rm --entrypoint sh stt-asr-amd:ci -ec 'test -r /usr/share/vulkan/icd.d/radeon_icd.json'
+
   archive-integration:
     runs-on: ubuntu-latest
     services:

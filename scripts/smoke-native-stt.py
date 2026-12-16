@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter, sleep
 from urllib.request import Request, urlopen
 
@@ -39,28 +40,44 @@ def main():
     print(f"Final HTTP: {elapsed:.3f}s for {len(pcm) / 32000:.3f}s audio; RTF={elapsed / (len(pcm) / 32000):.3f}")
 
     ws = create_connection(args.ws_url, timeout=120)
-    try:
-        # Keep individual WebSocket messages below the Java gateway frame limit.
-        live_started = perf_counter()
-        for start in range(0, len(pcm), 3200):
-            if args.pace:
-                sleep(max(0, live_started + start / 32000 - perf_counter()))
-            ws.send_binary(pcm[start:start + 3200])
-        last_audio = perf_counter()
-        ws.send("eof")
+
+    def receive_until_commit():
+        first_partial = None
+        final_words = []
         while True:
             frame = ws.recv()
+            observed = perf_counter()
             if not frame:
-                raise AssertionError("WebSocket closed before emitting final text")
+                raise AssertionError("WebSocket closed before confirming the commit")
             event = json.loads(frame)
             if event["type"] == "error":
                 raise AssertionError(event)
+            if event["type"] == "partial" and event.get("text", "").strip() and first_partial is None:
+                first_partial = observed
             if event["type"] == "final" and event.get("text", "").strip():
-                assert_words(event["words"], pcm)
-                print(f"Live WebSocket: {perf_counter() - last_audio:.3f}s from last audio to final text")
-                break
-    finally:
-        ws.close()
+                final_words.extend(event["words"])
+            if event.get("flush"):
+                return first_partial, observed, final_words
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            receiver = pool.submit(receive_until_commit)
+            # Keep individual WebSocket messages below the Java gateway frame limit.
+            live_started = perf_counter()
+            for start in range(0, len(pcm), 3200):
+                if args.pace:
+                    sleep(max(0, live_started + start / 32000 - perf_counter()))
+                ws.send_binary(pcm[start:start + 3200])
+            commit_sent = perf_counter()
+            ws.send("flush")
+            first_partial, committed, words = receiver.result(timeout=120)
+            assert_words(words, pcm)
+            if first_partial is not None:
+                print(f"Live WebSocket: {first_partial - live_started:.3f}s to first partial")
+            print(f"Live WebSocket: {committed - commit_sent:.3f}s from flush to acknowledged commit")
+            ws.send("eof")
+        finally:
+            ws.close()
     print("OK: Nemotron live WebSocket and final HTTP returned real timestamped speech.")
 
 

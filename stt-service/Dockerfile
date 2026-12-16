@@ -39,7 +39,7 @@ ARG TARGETARCH
 ARG NEMO_DIAR_BACKEND=cpu
 
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates libarchive-tools libatomic1 \
- && if [ "$NEMO_DIAR_BACKEND" = vulkan ]; then apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers; fi \
+ && if [ "$NEMO_DIAR_BACKEND" = vulkan ]; then apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers && test -r /usr/share/vulkan/icd.d/radeon_icd.json; fi \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /opt/stt
