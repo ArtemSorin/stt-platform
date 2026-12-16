@@ -61,6 +61,7 @@ def main():
         time.sleep(0.5)
     else:
         raise RuntimeError("Не получен вопрос")
+    confirmed_question = state["integration"]["question"]["text"]
     request("/api/question/asked", b"", headers)
     audio = speech + bytes(32000 * 3)
     for sequence, offset in enumerate(range(0, len(audio), 20480)):
@@ -104,10 +105,18 @@ def main():
                 questions = ET.fromstring(document.read("xl/worksheets/sheet2.xml"))
                 if "Ответов получено:" not in cell_text(summary, "D5"):
                     raise RuntimeError("В сводке XLSX отсутствует состояние итогового интервью")
-                if not cell_text(questions, "E68").startswith("Тема: "):
-                    raise RuntimeError("В анкете отсутствуют заполненные вопросы Java-банка")
-                if not cell_text(questions, "B32").startswith("Данные"):
-                    raise RuntimeError("В анкете не найден раздел данных банка Java")
+                question_cells = [
+                    cell_text(questions, cell.get("r"))
+                    for cell in questions.findall(f".//{{{XLSX_NS}}}c")
+                    if re.fullmatch(r"E[1-9]\d*", cell.get("r", ""))
+                ]
+                labels = [value for value in question_cells if value]
+                if len(labels) < 50:
+                    raise RuntimeError("В анкете меньше 50 вопросов Java-банка")
+                if labels[0] != confirmed_question:
+                    raise RuntimeError(
+                        f"Первый вопрос XLSX {labels[0]!r} не совпадает с заданным {confirmed_question!r}"
+                    )
             words = [word.lower() for word in re.findall(r"[А-Яа-яЁё]{5,}", transcript)
                      if word.lower() not in {"кандидат", "интервьюер"}]
             if not words:
