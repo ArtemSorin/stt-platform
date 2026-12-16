@@ -20,6 +20,72 @@ import static org.mockito.Mockito.*;
 class PostInterviewAsrTest {
     @TempDir Path directory;
 
+    @Test void trustedSystemUsesFinalWordsAndOnlySendsFullMicrophone() throws Exception {
+        var client = mock(NemotronAsrClient.class);
+        var input = ru.sttplatform.common.json.Json.tree("""
+                {"transcriptionMode":"hybrid","systemLiveCoverage":{"complete":true,"acknowledgedSamples":32000},
+                 "words":[
+                   {"model":"nemotron_stream","source":"system","status":"final","word":"hey","start":0.1,"end":0.2},
+                   {"model":"nemotron_stream","source":"system","status":"final","word":"hey","start":0.1,"end":0.2},
+                   {"model":"nemotron_stream","source":"system","status":"final","word":"hey","start":0.2,"end":0.3},
+                   {"model":"nemotron_stream","source":"system","status":"partial","word":"skip","start":0.3,"end":0.4}]}
+                """);
+        when(client.post(anyString(), any(byte[].class))).thenAnswer(call -> {
+            byte[] pcm = call.getArgument(1);
+            assertEquals(64000, pcm.length);
+            assertEquals(2, pcm[0]);
+            return new NemotronAsrClient.Reply(200, """
+                    {"words":[{"word":"mic","start":0.5,"end":0.6}]}
+                    """);
+        });
+        try (var spool = new InterviewAudioSpool(directory, "hybrid", true)) {
+            byte[] a = new byte[64000], b = new byte[64000];
+            a[0] = 1;
+            b[0] = 2;
+            spool.append(0, a, b);
+            spool.seal(32000);
+            var decoder = new PostInterviewAsr(spool);
+            var result = decoder.transcribe(List.of(), client, (done, total) -> {},
+                    PostInterviewAsr.HybridInput.from(input, 32000));
+            assertTrue(result.hybrid());
+            assertEquals(List.of("hey", "hey", "mic"), result.words().stream().map(PostInterviewAsr.Word::text).toList());
+            verify(client, times(1)).post(anyString(), any(byte[].class));
+            assertNull(PostInterviewAsr.HybridInput.from(input, 32001));
+        }
+    }
+
+    @Test void knownHoleIsReadOnceAndRepairFailureFallsBackToFullSystem() throws Exception {
+        var client = mock(NemotronAsrClient.class);
+        var input = ru.sttplatform.common.json.Json.tree("""
+                {"transcriptionMode":"hybrid","systemLiveCoverage":{"complete":true,"acknowledgedSamples":64000,
+                   "missing":[{"start":16000,"end":20000}]},"words":[]}
+                """);
+        try (var spool = new InterviewAudioSpool(directory, "repair", true)) {
+            spool.append(0, new byte[128000], new byte[128000]);
+            spool.seal(64000);
+            var plan = PostInterviewAsr.HybridInput.from(input, 64000);
+            List<Integer> reads = new ArrayList<>();
+            when(client.post(anyString(), any(byte[].class))).thenAnswer(call -> {
+                byte[] pcm = call.getArgument(1);
+                reads.add(pcm.length);
+                return new NemotronAsrClient.Reply(200, pcm.length == 40000 ?
+                        "{\"words\":[{\"word\":\"repair\",\"start\":0.55,\"end\":0.65}]}" : "{\"words\":[]}");
+            });
+            var decoder = new PostInterviewAsr(spool);
+            var result = decoder.transcribe(List.of(), client, (done, total) -> {}, plan);
+            assertTrue(result.hybrid());
+            assertEquals(List.of(40000, 128000), reads);
+            assertEquals("repair", result.words().get(0).text());
+            assertEquals(16800, result.words().get(0).start());
+
+            doReturn(new NemotronAsrClient.Reply(503, "")).when(client).post(eq("/transcribe-json"), any(byte[].class));
+            reads.clear();
+            result = decoder.transcribe(List.of(), client, (done, total) -> {}, plan);
+            assertFalse(result.hybrid());
+            assertEquals(List.of(128000, 128000), reads);
+        }
+    }
+
     @Test void recordsAlignedChannelsAndProcessesEverySecondOnlyAfterSeal() throws Exception {
         NemotronAsrClient client = mock(NemotronAsrClient.class);
         List<Integer> seen = new ArrayList<>();

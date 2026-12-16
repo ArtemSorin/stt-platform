@@ -96,7 +96,7 @@ public final class FinalTranscriptBuilder {
                     "start", Json.round(word.start() / (double) RATE, 3), "end", Json.round(word.end() / (double) RATE, 3),
                     "role", role, "role_status", "Не определено".equals(role) ? "unknown" : fallback ? "fallback" : "confirmed",
                     "source", testMode ? "test" : word.channel() == 0 ? "system" : "microphone",
-                    "speaker_id", speaker, "model", "nemotron_batch", "status", "final", "confidence", word.confidence()));
+                    "speaker_id", speaker, "model", word.chunk() == PostInterviewAsr.HYBRID_STREAM_CHUNK ? "nemotron_stream" : "nemotron_batch", "status", "final", "confidence", word.confidence()));
         }
         return result;
     }

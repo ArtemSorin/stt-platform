@@ -37,11 +37,45 @@ public final class PostInterviewAsr {
      */
     public Result transcribe(List<SpeechEvidence> evidence, NemotronAsrClient client,
                              BiConsumer<Integer, Integer> progress) throws IOException, InterruptedException {
+        return transcribe(evidence, client, progress, null);
+    }
+
+    /** Uses trusted system finals and repairs known holes, with full system fallback on failure. */
+    public Result transcribe(List<SpeechEvidence> evidence, NemotronAsrClient client,
+                             BiConsumer<Integer, Integer> progress, HybridInput hybrid)
+            throws IOException, InterruptedException {
         List<Word> words = new ArrayList<>();
         List<Chunk> chunks = new ArrayList<>();
         List<Gap> gaps = new ArrayList<>();
+        boolean useHybrid = hybrid != null && audio.channels() == 2 && hybrid.samples() == audio.samples();
         progress.accept(0, audio.channels());
         for (int channel = 0; channel < audio.channels(); channel++) {
+            if (channel == 0 && useHybrid) {
+                words.addAll(hybrid.words());
+                for (Range range : hybrid.missing()) {
+                    for (long first = range.start(); first < range.end(); first += BLOCK_SAMPLES) {
+                        process(0, first, Math.min(first + BLOCK_SAMPLES, range.end()),
+                                evidence, client, words, chunks, gaps, false);
+                    }
+                }
+                // Speaker/stream evidence can reveal a missing region even after a successful EOF.
+                for (Interval missing : uncoveredEvidence(0, evidence, words)) {
+                    for (long first = missing.start(); first < missing.end(); first += BLOCK_SAMPLES) {
+                        process(0, first, Math.min(first + BLOCK_SAMPLES, missing.end()),
+                                evidence, client, words, chunks, gaps, false);
+                    }
+                }
+                addUnresolvedEvidenceGaps(0, evidence, words, gaps);
+                if (gaps.isEmpty()) {
+                    progress.accept(1, audio.channels());
+                    continue;
+                }
+                // Do not publish a partially repaired system timeline in place of the baseline.
+                useHybrid = false;
+                words.clear();
+                chunks.clear();
+                gaps.clear();
+            }
             if (audio.samples() > 0) {
                 // Read every sample, but bound the finalizer heap and preserve context across block seams.
                 for (long first = 0; first < audio.samples(); first += BLOCK_SAMPLES) {
@@ -61,7 +95,7 @@ public final class PostInterviewAsr {
             progress.accept(channel + 1, audio.channels());
         }
         sortAndDeduplicate(words);
-        return new Result(List.copyOf(words), List.copyOf(chunks), coalesceGaps(gaps));
+        return new Result(List.copyOf(words), List.copyOf(chunks), coalesceGaps(gaps), useHybrid);
     }
 
     private void process(int channel, long start, long end, List<SpeechEvidence> evidence, NemotronAsrClient client,
@@ -282,5 +316,62 @@ public final class PostInterviewAsr {
     /** @param words итоговые слова
      * @param chunks обработанные участки
      * @param gaps нераспознанные участки */
-    public record Result(List<Word> words, List<Chunk> chunks, List<Gap> gaps) {}
+    public record Result(List<Word> words, List<Chunk> chunks, List<Gap> gaps, boolean hybrid) {
+        public Result(List<Word> words, List<Chunk> chunks, List<Gap> gaps) {
+            this(words, chunks, gaps, false);
+        }
+    }
+
+    static final int HYBRID_STREAM_CHUNK = -2;
+
+    public record Range(long start, long end) {
+        boolean contains(long sample) { return sample >= start && sample < end; }
+    }
+
+    /** Validated against the sealed WAV length; old or untrusted journals always choose full ASR. */
+    public record HybridInput(long samples, List<Word> words, List<Range> missing) {
+        public static HybridInput from(JsonNode input, long samples) {
+            var audit = input.path("systemLiveCoverage");
+            var acknowledged = audit.path("acknowledgedSamples");
+            if (!"hybrid".equals(input.path("transcriptionMode").asText())
+                    || !audit.path("complete").isBoolean() || !audit.path("complete").asBoolean()
+                    || !acknowledged.isIntegralNumber() || !acknowledged.canConvertToLong()
+                    || acknowledged.asLong() != samples || samples <= 0 || !input.path("words").isArray()) return null;
+
+            List<Range> missing = new ArrayList<>();
+            var holes = audit.path("missing");
+            if (!holes.isMissingNode() && !holes.isArray()) return null;
+            long previousEnd = 0;
+            for (var hole : holes) {
+                var a = hole.path("start");
+                var b = hole.path("end");
+                if (!a.isIntegralNumber() || !b.isIntegralNumber() || !a.canConvertToLong() || !b.canConvertToLong()
+                        || a.asLong() < previousEnd || b.asLong() <= a.asLong() || b.asLong() > samples) return null;
+                missing.add(new Range(a.asLong(), b.asLong()));
+                previousEnd = b.asLong();
+            }
+            List<Word> words = new ArrayList<>();
+            var seen = new java.util.HashSet<Word>();
+            for (var row : input.path("words")) {
+                if (!"nemotron_stream".equals(row.path("model").asText())
+                        || !"system".equals(row.path("source").asText())) continue;
+                String status = row.path("status").asText();
+                if (!"final".equals(status) && !"replaced_by_whisper".equals(status)) continue;
+                String text = row.path("word").asText("");
+                double from = row.path("start").asDouble(Double.NaN) * RATE;
+                double to = row.path("end").asDouble(Double.NaN) * RATE;
+                if (text.isBlank() || !Double.isFinite(from) || !Double.isFinite(to)
+                        || from < 0 || to < from || to > samples + RATE * .0005) return null;
+                long start = Math.round(from);
+                long end = Math.min(samples, Math.round(to));
+                if (start > end) return null;
+                if (missing.stream().anyMatch(range -> range.contains(start + (end - start) / 2))) continue;
+                // Do not merge distinct repetitions; only an identical word with identical time is a replay.
+                Word identity = new Word(0, text, start, end, HYBRID_STREAM_CHUNK, null);
+                if (seen.add(identity)) words.add(new Word(0, text, start, end, HYBRID_STREAM_CHUNK,
+                        row.path("confidence").isNumber() ? row.path("confidence").asDouble() : null));
+            }
+            return new HybridInput(samples, List.copyOf(words), List.copyOf(missing));
+        }
+    }
 }

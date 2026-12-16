@@ -84,7 +84,8 @@ public final class FinalizationTranscriber {
                 if (last > first) evidence.add(new PostInterviewAsr.SpeechEvidence(channel, first, last,
                         Math.max(1, Math.min(RATE / 5L, (last - first) / 2)), row.path("word").asText()));
             }
-            var result = new PostInterviewAsr(audio).transcribe(evidence, whisper, (done, total) -> {});
+            var result = new PostInterviewAsr(audio).transcribe(evidence, whisper, (done, total) -> {},
+                    PostInterviewAsr.HybridInput.from(input, samples));
             if (result.words().isEmpty() && !result.gaps().isEmpty() && !allowVoskOnlyFallback)
                 throw new IOException("Nemotron ASR не обработал запись; требуется повтор");
             var builder = new FinalTranscriptBuilder();
@@ -127,7 +128,7 @@ public final class FinalizationTranscriber {
             }
             if (allowVoskOnlyFallback && result.words().isEmpty() && (!fallbackUsed || !fallbackComplete))
                 throw new IOException("Nemotron ASR недоступен, а потоковая транскрипция неполна");
-            String source = result.gaps().isEmpty() ? "nemotron_batch"
+            String source = result.gaps().isEmpty() ? (result.hybrid() ? "nemotron_hybrid" : "nemotron_batch")
                     : result.words().isEmpty() ? streamSource + "_fallback" : "mixed";
             List<FinalAnswerAssembler.Word> words = new ArrayList<>();
             for (var row : rows) words.add(new FinalAnswerAssembler.Word(String.valueOf(row.get("word")),
