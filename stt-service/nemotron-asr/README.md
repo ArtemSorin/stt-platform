@@ -12,7 +12,7 @@ and checks its SHA-256. Persist `/models` or mount a verified GGUF and supply
   One process loads a single model. Streams have independent caches; the 160 ms
   chunk and one block of right context avoid running inference repeatedly on the
   same growing window. The adapter exposes current partial text and actual word
-  timings from the native decoder, including on partial events.
+  timings from the native decoder on finals; partial text can have no timings.
 - **Batch:** `POST /transcribe-json` accepts raw PCM16LE mono at 16 kHz, wraps
   it as WAV, calls native ASR on the full supplied channel, and returns
   `{"text":"…","words":[{"word":"…","start":0.1,"end":0.2,"confidence":0.9}]}`.
@@ -37,5 +37,7 @@ Run adapter-only tests with `python -m pip install aiohttp==3.13.3` in a
 virtual environment and `python -m unittest -v` in this directory. After
 launching the local image and mapping port 9000 on localhost, run
 `python smoke.py path/to/16k-mono.wav --expect "known words"` to check the
-real model, REST word timings, partials and realtime finals. Use synthetic
+real model, REST word timings, partials, realtime finals, and rejection of
+3 seconds of digital silence and deterministic white noise. For a fixture with
+a long pause, add `--require-automatic-final` to verify endpointing before commit. Use synthetic
 or authorized audio, not an actual interview for routine regression testing.
