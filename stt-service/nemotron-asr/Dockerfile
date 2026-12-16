@@ -11,6 +11,8 @@ RUN grep -F 'partial_transcript = alternative.transcript;' server/http/http_serv
     grep -F 'if (result.is_final && options.needs_word_timings())' server/http/http_server.cpp && \
     sed -i 's/if (result.is_final \&\& options.needs_word_timings())/if (options.needs_word_timings())/' server/http/http_server.cpp
 
+RUN apt-get update && apt-get install -y --no-install-recommends libsentencepiece-dev && rm -rf /var/lib/apt/lists/*
+
 FROM build AS build-cpu
 ARG NEMO_CPU_AVX2=ON
 RUN cmake -S . -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/nemo \
@@ -25,7 +27,7 @@ RUN cmake -S . -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PRE
     cmake --build /build --parallel 4 && cmake --install /build
 
 FROM python:3.13-slim-trixie AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libgomp1 libsndfile1 && rm -rf /var/lib/apt/lists/* && \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libgomp1 libsndfile1 libsentencepiece0 && rm -rf /var/lib/apt/lists/* && \
     pip install --no-cache-dir aiohttp==3.13.3 && mkdir /models
 WORKDIR /app
 COPY server.py /app/
