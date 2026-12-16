@@ -42,8 +42,9 @@ class NemotronRealtimeSmokeTest {
                     var timed = events.poll(250, TimeUnit.MILLISECONDS);
                     if (timed == null) continue;
                     var event = timed.event();
-                    if ("partial".equals(event.type()) && partialMs < 0)
-                        partialMs = TimeUnit.NANOSECONDS.toMillis(timed.received() - sentFirst);
+                    if ("partial".equals(event.type())) {
+                        if (partialMs < 0) partialMs = TimeUnit.NANOSECONDS.toMillis(timed.received() - sentFirst);
+                    }
                     if ("final".equals(event.type())) words.addAll(event.words());
                     if (event.flush() || event.eof()) {
                         finished = true;
@@ -53,6 +54,7 @@ class NemotronRealtimeSmokeTest {
                     }
                 }
                 assertTrue(finished, "ASR did not acknowledge commit");
+                assertTrue(partialMs >= 0, "ASR did not stream partial text");
                 assertTrue(words.stream().anyMatch(word -> word.word().matches(".*[А-Яа-яЁё].*")),
                         "ASR did not return Russian words with real timestamps");
                 double offset = fragment * duration;
@@ -60,5 +62,50 @@ class NemotronRealtimeSmokeTest {
             }
         }
     }
+    @Test
+    void silence_stays_empty_and_real_speech_is_finalized_without_explicit_commit() throws Exception {
+        byte[] pcm = Files.readAllBytes(Path.of(System.getenv("NEMOTRON_REALTIME_TEST_PCM")));
+        String endpoint = System.getenv().getOrDefault("NEMOTRON_REALTIME_TEST_URL", "http://127.0.0.1:9000");
+        var events = new LinkedBlockingQueue<NemotronRealtime.Event>();
+        var errors = new LinkedBlockingQueue<Throwable>();
+        var client = HttpClient.newHttpClient();
+        byte[] silence = new byte[3200];
+        try (var stream = new NemotronRealtime(client, endpoint, "ru-RU", events::add, errors::add)) {
+            for (int i = 0; i < 20; i++) {
+                stream.accept(silence);
+                Thread.sleep(100);
+            }
+            stream.commit(false);
+            NemotronRealtime.Event event;
+            do {
+                event = events.poll(25, TimeUnit.SECONDS);
+                assertNotNull(event, () -> "No silent ASR confirmation: " + errors.peek());
+                assertTrue(event.text().isBlank() && event.words().isEmpty(), "Silence became recognized speech");
+            } while (!event.flush());
+
+            for (int start = 0; start < pcm.length; start += 3200) {
+                stream.accept(Arrays.copyOfRange(pcm, start, Math.min(start + 3200, pcm.length)));
+                Thread.sleep(100);
+            }
+            for (int i = 0; i < 23; i++) {
+                stream.accept(silence);
+                Thread.sleep(100);
+            }
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
+            boolean finalBySilence = false;
+            while (System.nanoTime() < deadline) {
+                assertTrue(errors.isEmpty(), () -> String.valueOf(errors.peek()));
+                event = events.poll(250, TimeUnit.MILLISECONDS);
+                if (event != null && "final".equals(event.type()) && !event.words().isEmpty()) {
+                    finalBySilence = true;
+                    assertTrue(event.words().stream().allMatch(word -> word.start() >= 2.0));
+                    System.out.printf("Nemotron automatic final from silence, words=%d%n", event.words().size());
+                    break;
+                }
+            }
+            assertTrue(finalBySilence, "Nemotron did not emit an automatic timed final before EOF");
+        }
+    }
+
     private record TimedEvent(NemotronRealtime.Event event, long received) {}
 }
