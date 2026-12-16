@@ -114,6 +114,7 @@ async def native_runtime(app):
             "--read-timeout", "300", "--write-timeout", "300", "--max-upload-mb", "256",
             "--asr.backend.threads", str(threads),
             "--asr.backend.gpu", "-1" if device == "cpu" else "0",
+            "--endpointing",
             "--asr.streaming.chunk_size", "0.16",
             "--asr.streaming.rnnt_right_context", "1",
             env={**os.environ, "OMP_NUM_THREADS": str(threads)},
@@ -131,9 +132,11 @@ async def native_runtime(app):
 
     task = asyncio.create_task(launch())
     app[NATIVE] = task
-    yield
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
+    try:
+        yield
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 async def http_client(app):
