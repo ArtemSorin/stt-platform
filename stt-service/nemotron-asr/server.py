@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import re
+import signal
 import tempfile
 import urllib.request
 import wave
@@ -19,6 +20,8 @@ URL = f"https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b/resolve/{R
 UPSTREAM = "http://127.0.0.1:9001"
 STREAM = "/v1/audio/transcriptions/realtime"
 MAX_PCM = 120 * 60 * 32000
+CLIENT = web.AppKey("client", ClientSession)
+NATIVE = web.AppKey("native", asyncio.Task)
 
 
 def wav_bytes(pcm):
@@ -47,16 +50,23 @@ def normalize(result):
     return dict(text=result["text"], words=words)
 
 
+def validated_model(path):
+    with path.open("rb") as model:
+        if hashlib.file_digest(model, "sha256").hexdigest() != MODEL_SHA256:
+            raise ValueError(f"Nemotron checkpoint checksum mismatch: {path}")
+    return path
+
+
 def acquire_model():
     configured = os.environ.get("NEMOTRON_ASR_MODEL_PATH")
     if configured:
         path = Path(configured)
         if not path.is_file():
             raise FileNotFoundError(path)
-        return path
+        return validated_model(path)
     path = Path("/models") / MODEL
     if path.is_file():
-        return path
+        return validated_model(path)
     # A failed download never leaves a half-written checkpoint at its final path.
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
         temp_path = Path(tmp.name)
@@ -75,12 +85,6 @@ def acquire_model():
     return path
 
 
-def log_native_failure(task):
-    if not task.cancelled() and task.exception() is not None:
-        import logging
-        logging.error("Nemotron backend unavailable: %s", task.exception())
-
-
 def check_amd_budget():
     node = os.environ.get("NEMOTRON_AMD_RENDER_NODE", "/dev/dri/renderD128")
     if not re.fullmatch(r"/dev/dri/renderD[0-9]+", node) or not Path(node).is_char_device():
@@ -94,7 +98,6 @@ def check_amd_budget():
 
 
 async def native_runtime(app):
-    app["native"] = None
     async def launch():
         device = os.environ.get("NEMOTRON_ASR_DEVICE", "cpu")
         if device not in {"cpu", "vulkan"}:
@@ -105,7 +108,7 @@ async def native_runtime(app):
         if device == "vulkan":
             check_amd_budget()
         path = await asyncio.to_thread(acquire_model)
-        app["native"] = await asyncio.create_subprocess_exec(
+        process = await asyncio.create_subprocess_exec(
             "nemo-speech", "serve", "--asr-model", str(path),
             "--host", "127.0.0.1", "--port", "9001", "--no-ui", "--threads", "8",
             "--read-timeout", "300", "--write-timeout", "300", "--max-upload-mb", "256",
@@ -115,31 +118,33 @@ async def native_runtime(app):
             "--asr.streaming.rnnt_right_context", "1",
             env={**os.environ, "OMP_NUM_THREADS": str(threads)},
         )
-        raise RuntimeError(f"Native ASR stopped ({await app['native'].wait()})")
+        try:
+            raise RuntimeError(f"Native ASR stopped ({await process.wait()})")
+        finally:
+            if process.returncode is None:
+                process.terminate()
+                try:
+                    await asyncio.wait_for(process.wait(), 5)
+                except TimeoutError:
+                    process.kill()
+                    await process.wait()
+
     task = asyncio.create_task(launch())
-    task.add_done_callback(log_native_failure)
+    app[NATIVE] = task
     yield
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
-    process = app["native"]
-    if process and process.returncode is None:
-        process.terminate()
-        try:
-            await asyncio.wait_for(process.wait(), 5)
-        except TimeoutError:
-            process.kill()
-            await process.wait()
 
 
 async def http_client(app):
     async with ClientSession(timeout=ClientTimeout(total=900, connect=5)) as client:
-        app["client"] = client
+        app[CLIENT] = client
         yield
 
 
 async def health(request):
     try:
-        async with request.app["client"].get(UPSTREAM + "/ready", timeout=3) as reply:
+        async with request.app[CLIENT].get(UPSTREAM + "/ready", timeout=3) as reply:
             if reply.status == 200:
                 return web.Response(text="ok")
     except (ClientError, TimeoutError):
@@ -160,7 +165,7 @@ async def transcribe(request):
         form.add_field("timestamp_granularities[]", "word")
         form.add_field("language", os.environ.get("NEMOTRON_ASR_LANGUAGE", "ru-RU"))
         try:
-            async with request.app["client"].post(UPSTREAM + "/v1/audio/transcriptions", data=form) as reply:
+            async with request.app[CLIENT].post(UPSTREAM + "/v1/audio/transcriptions", data=form) as reply:
                 if reply.status != 200:
                     return web.Response(status=503 if reply.status == 429 else 502, text="Native ASR request failed")
                 result = normalize(await reply.json())
@@ -183,7 +188,7 @@ async def relay(source, target):
 
 async def stream(request):
     try:
-        async with request.app["client"].ws_connect(UPSTREAM + STREAM, max_msg_size=1024**2) as native:
+        async with request.app[CLIENT].ws_connect(UPSTREAM + STREAM, max_msg_size=1024**2) as native:
             peer = web.WebSocketResponse(max_msg_size=1024**2)
             await peer.prepare(request)
             tasks = [asyncio.create_task(relay(peer, native)), asyncio.create_task(relay(native, peer))]
@@ -212,5 +217,24 @@ def create_app(run_native=True):
     return app
 
 
+async def main():
+    app = create_app()
+    runner = web.AppRunner(app)
+    await runner.setup()
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop.set)
+    stop_task = asyncio.create_task(stop.wait())
+    try:
+        await web.TCPSite(runner, "0.0.0.0", 9000).start()
+        done, _ = await asyncio.wait({app[NATIVE], stop_task}, return_when=asyncio.FIRST_COMPLETED)
+        if app[NATIVE] in done:
+            await app[NATIVE]  # Propagate model/download/native failure to Docker.
+    finally:
+        stop_task.cancel()
+        await runner.cleanup()
+
+
 if __name__ == "__main__":
-    web.run_app(create_app(), port=9000)
+    asyncio.run(main())
