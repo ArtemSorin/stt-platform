@@ -146,22 +146,10 @@ public final class NemotronRealtime implements WebSocket.Listener, AutoCloseable
         if (type.endsWith(".delta")) {
             partial = message.has("transcript") ? message.path("transcript").asText()
                     : partial + message.path("delta").asText();
-            output.accept(new Event("partial", partial, List.of(), false, false));
+            output.accept(new Event("partial", partial, timedWords(message), false, false));
         } else if (type.endsWith(".completed")) {
             partial = "";
-            List<Word> words = new ArrayList<>();
-            for (JsonNode word : message.path("words")) {
-                String text = word.path("word").asText().trim();
-                double start = word.path("start").asDouble(Double.NaN);
-                double end = word.path("end").asDouble(Double.NaN);
-                double confidence = word.path("confidence").asDouble(Double.NaN);
-                if (!text.isEmpty() && start >= 0 && end >= start && Double.isFinite(end)) {
-                    double offset = offsetSamples / (double) RATE;
-                    words.add(new Word(text, offset + start, offset + end,
-                            Double.isFinite(confidence) && confidence >= 0 ? confidence : null));
-                }
-            }
-            output.accept(new Event("final", message.path("transcript").asText(), List.copyOf(words), false, false));
+            output.accept(new Event("final", message.path("transcript").asText(), timedWords(message), false, false));
         } else if ("input_audio_buffer.committed".equals(type)) {
             Commit commit = commits.pollFirst();
             if (commit == null) throw new IllegalStateException("Неожиданное подтверждение Nemotron ASR");
@@ -173,6 +161,22 @@ public final class NemotronRealtime implements WebSocket.Listener, AutoCloseable
         } else if ("error".equals(type)) {
             fail(new IllegalStateException(message.path("error").path("message").asText("Ошибка Nemotron ASR")));
         }
+    }
+
+    private List<Word> timedWords(JsonNode message) {
+        List<Word> words = new ArrayList<>();
+        for (JsonNode word : message.path("words")) {
+            String text = word.path("word").asText().trim();
+            double start = word.path("start").asDouble(Double.NaN);
+            double end = word.path("end").asDouble(Double.NaN);
+            double confidence = word.path("confidence").asDouble(Double.NaN);
+            if (!text.isEmpty() && start >= 0 && end >= start && Double.isFinite(end)) {
+                double offset = offsetSamples / (double) RATE;
+                words.add(new Word(text, offset + start, offset + end,
+                        Double.isFinite(confidence) && confidence >= 0 ? confidence : null));
+            }
+        }
+        return List.copyOf(words);
     }
 
     @Override

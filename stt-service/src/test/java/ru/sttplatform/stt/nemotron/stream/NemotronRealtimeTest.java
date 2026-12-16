@@ -30,7 +30,7 @@ class NemotronRealtimeTest {
                     {"type":"conversation.item.input_audio_transcription.delta","delta":"пр","transcript":"пр"}
                     """));
             stream.onEvent(Json.tree("""
-                    {"type":"conversation.item.input_audio_transcription.delta","delta":"нет","transcript":"нет"}
+                    {"type":"conversation.item.input_audio_transcription.delta","delta":"нет","transcript":"нет","words":[{"word":"нет","start":0.1,"end":0.4}]}
                     """));
             for (int i = 0; i < 2; i++) {
                 stream.onEvent(Json.tree("""
@@ -42,6 +42,7 @@ class NemotronRealtimeTest {
                         """));
             }
             assertEquals("нет", events.get(1).text());
+            assertEquals(0.1, events.get(1).words().get(0).start(), 0.0001);
             assertEquals(0.2, events.get(2).words().get(0).start(), 0.0001);
             assertTrue(events.get(3).flush());
             assertEquals(1.2, events.get(4).words().get(0).start(), 0.0001);
