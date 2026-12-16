@@ -18,6 +18,7 @@ public final class PostInterviewAsr {
     private static final int RATE = 16_000;
     static final long BLOCK_SAMPLES = 120L * RATE;
     private static final long MIN_RETRY = 12L * RATE;
+    private static final long ALIGNMENT_TOLERANCE = RATE / 10L;
     private static final long CONTEXT = RATE / 2L;
     private static final String TRANSCRIBE_PATH = "/transcribe-json";
     private static final String TRANSCRIBE_VAD_PATH = "/transcribe-json-vad";
@@ -115,7 +116,7 @@ public final class PostInterviewAsr {
     private List<Interval> uncoveredEvidence(int channel, List<SpeechEvidence> evidence, List<Word> words) {
         List<Interval> intervals = evidence.stream()
                 .filter(item -> item.channel() == channel)
-                .filter(item -> !covered(item, words))
+                .filter(item -> !covered(item, evidence, words))
                 .map(item -> new Interval(Math.max(0, item.start()), Math.min(audio.samples(), item.end())))
                 .filter(item -> item.end() > item.start())
                 .sorted(Comparator.comparingLong(Interval::start).thenComparingLong(Interval::end))
@@ -133,15 +134,37 @@ public final class PostInterviewAsr {
         return merged;
     }
 
-    private static boolean covered(SpeechEvidence evidence, List<Word> words) {
-        long requiredOverlap = Math.max(1, evidence.minimumOverlap());
-        return words.stream().anyMatch(word -> word.channel() == evidence.channel()
-                && Math.min(word.end(), evidence.end()) - Math.max(word.start(), evidence.start()) >= requiredOverlap);
+    private static boolean covered(SpeechEvidence evidence, List<SpeechEvidence> all, List<Word> words) {
+        long required = Math.max(1, evidence.minimumOverlap());
+        for (Word word : words) {
+            if (word.channel() != evidence.channel()) continue;
+            if (overlap(word, evidence) >= required) return true;
+            if (evidence.streamWord().isEmpty() || Math.abs(word.start() - evidence.start()) > ALIGNMENT_TOLERANCE
+                    || Math.abs(word.end() - evidence.end()) > ALIGNMENT_TOLERANCE
+                    || !evidence.streamWord().equals(normalized(word.text()))) continue;
+            // Live and batch sometimes put the same word in neighboring encoder frames.
+            // Do not use that tolerance to hide the loss of a nearby repeat already covered by this word.
+            boolean anchoredElsewhere = all.stream().anyMatch(other -> other != evidence
+                    && other.channel() == evidence.channel() && evidence.streamWord().equals(other.streamWord())
+                    && overlap(word, other) >= Math.max(1, other.minimumOverlap()));
+            if (!anchoredElsewhere) return true;
+        }
+        return false;
+    }
+
+    private static long overlap(Word word, SpeechEvidence evidence) {
+        return Math.min(word.end(), evidence.end()) - Math.max(word.start(), evidence.start());
+    }
+
+    private static String normalized(String text) {
+        if (text == null) return "";
+        return java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC)
+                .toLowerCase(java.util.Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]+", "");
     }
 
     private void addUnresolvedEvidenceGaps(int channel, List<SpeechEvidence> evidence, List<Word> words, List<Gap> gaps) {
         for (SpeechEvidence item : evidence) {
-            if (item.channel() != channel || covered(item, words)) continue;
+            if (item.channel() != channel || covered(item, evidence, words)) continue;
             long start = Math.max(0, item.start()), end = Math.min(audio.samples(), item.end());
             if (end <= start || gaps.stream().anyMatch(gap -> gap.channel() == channel
                     && gap.start() <= start && gap.end() >= end)) continue;
@@ -220,12 +243,25 @@ public final class PostInterviewAsr {
     /** @param channel номер канала
      * @param start начало признака речи в сэмплах
      * @param end конец признака речи в сэмплах
-     * @param minimumOverlap минимальное пересечение */
-    public record SpeechEvidence(int channel, long start, long end, long minimumOverlap) {
+     * @param minimumOverlap минимальное пересечение
+     * @param streamWord слово из живого распознавания или пустая строка для сигнала диаризации */
+    public record SpeechEvidence(int channel, long start, long end, long minimumOverlap, String streamWord) {
+        public SpeechEvidence {
+            streamWord = normalized(streamWord);
+        }
+
+        public SpeechEvidence(int channel, long start, long end, long minimumOverlap) {
+            this(channel, start, end, minimumOverlap, "");
+        }
+
         /** @param channel номер канала
          * @param start начало интервала
          * @param end конец интервала */
-        public SpeechEvidence(int channel, long start, long end) { this(channel, start, end, RATE / 5L); }
+        public SpeechEvidence(int channel, long start, long end) {
+            // Nemotron diarization may mark a span shorter than 200 ms; requiring 200 ms then
+            // creates a false gap even if a decoded word spans the whole interval.
+            this(channel, start, end, Math.max(1, Math.min(RATE / 5L, (end - start) / 2)));
+        }
     }
     /** @param channel номер канала
      * @param text слово

@@ -1789,7 +1789,7 @@ public final class Orchestrator implements AutoCloseable {
                 int channel = "microphone".equals(row.get("source")) ? 1 : 0;
                 long first = Math.round(start.doubleValue() * RATE), last = Math.round(end.doubleValue() * RATE);
                 if (last > first) evidence.add(new PostInterviewAsr.SpeechEvidence(channel, first, last,
-                        Math.max(1, Math.min(RATE / 5L, (last - first) / 2))));
+                        Math.max(1, Math.min(RATE / 5L, (last - first) / 2)), String.valueOf(row.get("word"))));
             }
         }
         PostInterviewAsr.Result result = new PostInterviewAsr(audioSpool).transcribe(evidence, whisperClient,

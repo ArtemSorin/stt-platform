@@ -82,7 +82,7 @@ public final class FinalizationTranscriber {
                 if (first < 0 || last < first || last > samples || channel >= channels)
                     throw new IOException("Некорректные границы слов потокового ASR");
                 if (last > first) evidence.add(new PostInterviewAsr.SpeechEvidence(channel, first, last,
-                        Math.max(1, Math.min(RATE / 5L, (last - first) / 2))));
+                        Math.max(1, Math.min(RATE / 5L, (last - first) / 2)), row.path("word").asText()));
             }
             var result = new PostInterviewAsr(audio).transcribe(evidence, whisper, (done, total) -> {});
             if (result.words().isEmpty() && !result.gaps().isEmpty() && !allowVoskOnlyFallback)

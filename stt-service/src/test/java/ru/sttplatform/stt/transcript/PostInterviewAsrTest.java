@@ -75,6 +75,41 @@ class PostInterviewAsrTest {
         }
     }
 
+    @Test void shortDiarizationSpanDoesNotCreateAGapWhenAlreadyCovered() throws Exception {
+        NemotronAsrClient client = mock(NemotronAsrClient.class);
+        when(client.post(eq("/transcribe-json-vad"), any(byte[].class))).thenReturn(
+                new NemotronAsrClient.Reply(200, "{\"words\":[{\"word\":\"да\",\"start\":1.08,\"end\":1.22}]}"));
+        try (InterviewAudioSpool spool = new InterviewAudioSpool(directory, "short-diarization", false)) {
+            spool.append(0, new byte[64_000], null);
+            spool.seal(32_000);
+            var evidence = new PostInterviewAsr.SpeechEvidence(0, 17_920, 19_200);
+            var result = new PostInterviewAsr(spool).transcribe(List.of(evidence), client, (done, total) -> {});
+            assertTrue(result.gaps().isEmpty());
+            assertEquals(1, result.words().size());
+            verify(client, never()).post(eq("/transcribe-json"), any(byte[].class));
+        }
+    }
+
+    @Test void sameStreamWordInAdjacentEncoderFrameIsCoveredButMissingRepeatIsNot() throws Exception {
+        NemotronAsrClient client = mock(NemotronAsrClient.class);
+        when(client.post(eq("/transcribe-json-vad"), any(byte[].class))).thenReturn(
+                new NemotronAsrClient.Reply(200, "{\"words\":[{\"word\":\"День!\",\"start\":1.04,\"end\":1.12}]}"));
+        when(client.post(eq("/transcribe-json"), any(byte[].class))).thenReturn(
+                new NemotronAsrClient.Reply(200, "{\"words\":[]}"));
+        try (InterviewAudioSpool spool = new InterviewAudioSpool(directory, "frame-shift", false)) {
+            spool.append(0, new byte[64_000], null);
+            spool.seal(32_000);
+            var shifted = new PostInterviewAsr.SpeechEvidence(0, 17_920, 19_200, 640, "день");
+            var earlier = new PostInterviewAsr.SpeechEvidence(0, 16_640, 17_920, 640, "день");
+            var decoder = new PostInterviewAsr(spool);
+            var result = decoder.transcribe(List.of(shifted), client, (done, total) -> {});
+            assertTrue(result.gaps().isEmpty());
+            verify(client, never()).post(eq("/transcribe-json"), any(byte[].class));
+            result = decoder.transcribe(List.of(earlier, shifted), client, (done, total) -> {});
+            assertEquals(List.of(new PostInterviewAsr.Gap(0, 17_920, 19_200)), result.gaps());
+        }
+    }
+
     @Test void retriesAnEmptySpeechChunkAndRejectsRepeatedFailureButAcceptsSilence() throws Exception {
         NemotronAsrClient client = mock(NemotronAsrClient.class);
         when(client.post(anyString(), any(byte[].class))).thenReturn(new NemotronAsrClient.Reply(200, "{\"words\":[]}"));
