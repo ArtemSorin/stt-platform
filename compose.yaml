@@ -7,7 +7,7 @@ services:
       STT_BIND_ADDRESS: 0.0.0.0
       ARCHIVE_CONTAINER_BINDING: "true"
       ANALYTICS_URL: http://analytics:8083
-      WHISPER_URL: http://whisper:9000
+      NEMOTRON_ASR_URL: http://nemotron-asr:9000
       INTERVIEW_EVENTS_TOKEN: ${INTERVIEW_EVENTS_TOKEN:?Set INTERVIEW_EVENTS_TOKEN}
       ARCHIVE_ENABLED: "true"
       FINALIZATION_WORKER_ENABLED: "true"
@@ -19,12 +19,13 @@ services:
       GATEWAY_OUTPUT: /data/runs
       GATEWAY_AUDIO_SPOOL_DIR: /data/pcm
       DIARIZATION_OUTPUT: /data/diarization
+      DIARIZATION_CAM_THREADS: ${DIARIZATION_CAM_THREADS:-2}
     volumes:
       - stt-data:/data
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:
-      whisper:
+      nemotron-asr:
         condition: service_healthy
       analytics:
         condition: service_started
@@ -83,15 +84,15 @@ services:
         condition: service_healthy
       frida:
         condition: service_healthy
-  whisper:
+  nemotron-asr:
     build:
-      context: .
-      dockerfile: stt-service/whisper/Dockerfile
+      context: stt-service/nemotron-asr
+      target: cpu
     environment:
-      WHISPER_MODEL: ${WHISPER_MODEL:-small}
-      WHISPER_CPU_THREADS: ${WHISPER_CPU_THREADS:-2}
+      NEMOTRON_ASR_THREADS: ${NEMOTRON_ASR_THREADS:-4}
+      NEMOTRON_ASR_LANGUAGE: ${NEMOTRON_ASR_LANGUAGE:-ru-RU}
     volumes:
-      - whisper-models:/models
+      - nemotron-asr-models:/models
   finalization-worker:
     build:
       context: .
@@ -103,7 +104,7 @@ services:
       ARCHIVE_S3_BUCKET: interviews
       ARCHIVE_S3_ACCESS_KEY: ${S3_ACCESS_KEY:?Set S3_ACCESS_KEY}
       ARCHIVE_S3_SECRET_KEY: ${S3_SECRET_KEY:?Set S3_SECRET_KEY}
-      WHISPER_URL: http://whisper:9000
+      NEMOTRON_ASR_URL: http://nemotron-asr:9000
     healthcheck:
       test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/8090'"]
       interval: 10s
@@ -114,7 +115,7 @@ services:
         condition: service_started
       object-store:
         condition: service_started
-      whisper:
+      nemotron-asr:
         condition: service_healthy
   frida:
     build:
@@ -131,5 +132,5 @@ volumes:
   postgres-data:
   object-data:
   report-data:
-  whisper-models:
+  nemotron-asr-models:
   frida-models:

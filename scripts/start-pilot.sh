@@ -19,6 +19,38 @@ docker compose version >/dev/null 2>&1 || fail 'Установите Docker Comp
 docker_os="$(docker info --format '{{.OSType}}' 2>/dev/null)" || fail 'Не удалось подключиться к Docker. Запустите Docker Desktop или Docker Engine.'
 [ "$docker_os" = linux ] || fail 'Для проекта нужен Docker с Linux-контейнерами.'
 
+case "${1:-}" in
+    '') [ "$#" -eq 0 ] || fail 'Usage: sh scripts/start-pilot.sh [--amd]' ;;
+    --amd)
+        [ "$#" -eq 1 ] || fail 'Usage: sh scripts/start-pilot.sh [--amd]'
+        [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] || fail 'AMD needs native Linux x86_64.'
+        case "${DOCKER_HOST:-$(docker context inspect --format "{{.Endpoints.docker.Host}}")}" in
+            unix://*) ;;
+            *) fail 'AMD requires a local Docker Engine on the GPU host.' ;;
+        esac
+        NEMOTRON_AMD_RENDER_NODE="${NEMOTRON_AMD_RENDER_NODE:-/dev/dri/renderD128}"
+        export NEMOTRON_AMD_RENDER_NODE
+        sh scripts/check-amd-vram.sh
+        NEMOTRON_AMD_RENDER_GID="$(stat -c '%g' -- "$NEMOTRON_AMD_RENDER_NODE")"
+        export NEMOTRON_AMD_RENDER_GID
+        # Starting values for 22 physical cores; the server benchmark should tune them.
+        NEMOTRON_ASR_THREADS="${NEMOTRON_ASR_THREADS:-8}"
+        JUDGE_THREADS="${JUDGE_THREADS:-4}"
+        export NEMOTRON_ASR_THREADS JUDGE_THREADS
+        ;;
+    *) fail 'Usage: sh scripts/start-pilot.sh [--amd]' ;;
+esac
+
+pilot_compose() {
+    if [ "$amd_enabled" = true ]; then
+        docker compose -f compose.yaml -f compose.amd.yaml "$@"
+    else
+        docker compose "$@"
+    fi
+}
+amd_enabled=false
+[ "${1:-}" != --amd ] || amd_enabled=true
+
 if [ ! -f .env ]; then
     temp_env="$(mktemp "$PROJECT_ROOT/.env.XXXXXX")"
     trap 'rm -f "${temp_env:-}"' EXIT
@@ -36,30 +68,12 @@ if [ ! -f .env ]; then
     trap - EXIT
 fi
 
-previous_whisper_model="${WHISPER_MODEL-}"
-model_for_compose="$previous_whisper_model"
-if [ -z "$model_for_compose" ]; then
-    model_for_compose="$(sed -n 's/^[[:space:]]*WHISPER_MODEL[[:space:]]*=[[:space:]]*//p' .env | tail -n 1 | tr -d "\"'")"
-fi
-case "$model_for_compose" in
-    [A-Za-z]:[\\/]*|\\\\*)
-        printf 'WHISPER_MODEL содержит путь Windows; в контейнере будет использована модель small.\n' >&2
-        export WHISPER_MODEL=small
-        ;;
-esac
-
-docker compose config --quiet || fail 'Проверка compose.yaml завершилась ошибкой.'
-if ! docker compose up -d --build; then
-    docker compose ps || true
-    docker compose logs --tail=100 finalization-worker analytics whisper stt-service || true
+pilot_compose config --quiet || fail 'Проверка compose.yaml завершилась ошибкой.'
+if ! pilot_compose up -d --build; then
+    pilot_compose ps || true
+    pilot_compose logs --tail=100 finalization-worker analytics nemotron-asr stt-service || true
     fail 'Сборка или запуск Compose завершились ошибкой.'
 fi
-if [ -n "$previous_whisper_model" ]; then
-    export WHISPER_MODEL="$previous_whisper_model"
-else
-    unset WHISPER_MODEL
-fi
-
 timeout_seconds="${PILOT_STARTUP_TIMEOUT_SECONDS:-1200}"
 case "$timeout_seconds" in
     ''|*[!0-9]*) fail 'PILOT_STARTUP_TIMEOUT_SECONDS должен быть целым числом секунд.' ;;
@@ -68,7 +82,7 @@ attempts=$(( (timeout_seconds + 4) / 5 ))
 attempt=0
 ready=false
 while [ "$attempt" -lt "$attempts" ]; do
-    worker_id="$(docker compose ps -q finalization-worker 2>/dev/null || true)"
+    worker_id="$(pilot_compose ps -q finalization-worker 2>/dev/null || true)"
     worker_health=''
     if [ -n "$worker_id" ]; then
         worker_health="$(docker inspect --format '{{.State.Health.Status}}' "$worker_id" 2>/dev/null || true)"
@@ -83,10 +97,15 @@ while [ "$attempt" -lt "$attempts" ]; do
 done
 
 if [ "$ready" != true ]; then
-    docker compose ps || true
-    docker compose logs --tail=100 finalization-worker stt-service analytics whisper || true
+    pilot_compose ps || true
+    pilot_compose logs --tail=100 finalization-worker stt-service analytics nemotron-asr || true
     fail "STT или finalization-worker не стали готовы за ${timeout_seconds} секунд. Проверьте логи выше."
 fi
 
-docker compose ps
-printf '\nСтенд готов: http://127.0.0.1:8080/\nЛоги: docker compose logs -f\n'
+pilot_compose ps
+printf '\nСтенд готов: http://127.0.0.1:8080/\n'
+if [ "$amd_enabled" = true ]; then
+    printf '%s\n' 'Логи: docker compose -f compose.yaml -f compose.amd.yaml logs -f (с теми же NEMOTRON_AMD_RENDER_NODE и NEMOTRON_AMD_RENDER_GID).'
+else
+    printf '%s\n' 'Логи: docker compose logs -f'
+fi

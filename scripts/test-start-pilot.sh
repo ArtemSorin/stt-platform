@@ -21,9 +21,6 @@ fi
 if [ "${1:-}" = inspect ]; then
     printf 'healthy\n'
 fi
-if [ "${1:-}" = compose ] && [ "${2:-}" = up ]; then
-    printf 'compose-up-whisper-model=%s\n' "${WHISPER_MODEL:-}" >> "$DOCKER_CALL_LOG"
-fi
 if [ -n "${COMPOSE_FILE:-}" ] || [ -n "${COMPOSE_PATH_SEPARATOR:-}" ] || [ -n "${DOCKER_DEFAULT_PLATFORM:-}" ]; then
     touch "$OVERRIDE_SEEN"
 fi
@@ -45,7 +42,6 @@ export OVERRIDE_SEEN="$TEMP_ROOT/compose-override-seen"
 export COMPOSE_FILE=compose.mac-amd64.yaml
 export COMPOSE_PATH_SEPARATOR=:
 export DOCKER_DEFAULT_PLATFORM=linux/amd64
-export WHISPER_MODEL='C:\Users\test\whisper-model'
 cd "$TEMP_ROOT/project"
 PILOT_STARTUP_TIMEOUT_SECONDS=5 sh scripts/start-pilot.sh >/dev/null
 [ ! -e "$OVERRIDE_SEEN" ]
@@ -56,20 +52,15 @@ for name in POSTGRES_PASSWORD S3_ACCESS_KEY S3_SECRET_KEY INTERVIEW_EVENTS_TOKEN
 done
 grep -Fq 'compose config --quiet' "$DOCKER_CALL_LOG"
 grep -Fq 'compose up -d --build' "$DOCKER_CALL_LOG"
-grep -Fq 'compose-up-whisper-model=small' "$DOCKER_CALL_LOG"
-[ "$WHISPER_MODEL" = 'C:\Users\test\whisper-model' ]
 
 cp .env "$TEMP_ROOT/env.expected"
 : > "$DOCKER_CALL_LOG"
 PILOT_STARTUP_TIMEOUT_SECONDS=5 sh scripts/start-pilot.sh >/dev/null
 cmp .env "$TEMP_ROOT/env.expected"
 
-printf 'WHISPER_MODEL=C:\\Users\\test\\whisper-model\n' >> .env
 cp .env "$TEMP_ROOT/env.expected"
-unset WHISPER_MODEL
 : > "$DOCKER_CALL_LOG"
 PILOT_STARTUP_TIMEOUT_SECONDS=5 sh scripts/start-pilot.sh >/dev/null
 cmp .env "$TEMP_ROOT/env.expected"
-grep -Fq 'compose-up-whisper-model=small' "$DOCKER_CALL_LOG"
 
 printf 'Проверка shell-запуска пройдена.\n'

@@ -1,0 +1,19 @@
+services:
+  stt-service:
+    build:
+      args:
+        NEMO_DIAR_BACKEND: vulkan
+    group_add: ["${NEMOTRON_AMD_RENDER_GID:?Use scripts/start-pilot.sh --amd}"]
+    devices: ["${NEMOTRON_AMD_RENDER_NODE:?Use scripts/start-pilot.sh --amd}:${NEMOTRON_AMD_RENDER_NODE}:rw"]
+    environment:
+      NEMOTRON_AMD_RENDER_NODE: ${NEMOTRON_AMD_RENDER_NODE}
+      DIARIZATION_NEMOTRON_GPU: "0"
+      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/radeon_icd.x86_64.json
+  nemotron-asr:
+    build:
+      target: amd
+    group_add: ["${NEMOTRON_AMD_RENDER_GID}"]
+    devices: ["${NEMOTRON_AMD_RENDER_NODE}:${NEMOTRON_AMD_RENDER_NODE}:rw"]
+    environment:
+      NEMOTRON_ASR_DEVICE: vulkan
+      NEMOTRON_AMD_RENDER_NODE: ${NEMOTRON_AMD_RENDER_NODE}

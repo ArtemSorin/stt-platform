@@ -67,32 +67,15 @@ try {
     docker compose @composeArgs config --quiet
     if ($LASTEXITCODE -ne 0) { throw 'Проверка compose.yaml завершилась ошибкой.' }
 
-    $previousWhisperModel = [Environment]::GetEnvironmentVariable('WHISPER_MODEL', 'Process')
-    $modelForCompose = $previousWhisperModel
-    if (-not $modelForCompose -and (Test-Path -LiteralPath '.env')) {
-        $line = Get-Content -LiteralPath '.env' | Where-Object { $_ -match '^\s*WHISPER_MODEL\s*=' } | Select-Object -Last 1
-        if ($line) { $modelForCompose = ($line -replace '^\s*WHISPER_MODEL\s*=\s*', '').Trim(' ', '"', "'") }
-    }
-    $isWindowsDrivePath = $modelForCompose.Length -gt 2 -and $modelForCompose -match '^[A-Za-z]:' -and (
-        [int][char]$modelForCompose[2] -eq 92 -or [int][char]$modelForCompose[2] -eq 47
-    )
-    $isUncPath = $modelForCompose.Length -ge 2 -and [int][char]$modelForCompose[0] -eq 92 -and [int][char]$modelForCompose[1] -eq 92
-    if ($isWindowsDrivePath -or $isUncPath) {
-        Write-Warning 'WHISPER_MODEL содержит путь Windows; в контейнере будет использована модель small.'
-        $env:WHISPER_MODEL = 'small'
-    }
-
     if ($RemoteFridaUrl) {
         docker compose @composeArgs stop frida
         if ($LASTEXITCODE -ne 0) { throw 'Не удалось остановить локальную FRIDA.' }
-        docker compose @composeArgs up -d --build postgres object-store analytics whisper stt-service finalization-worker
+        docker compose @composeArgs up -d --build postgres object-store analytics nemotron-asr stt-service finalization-worker
     }
     else { docker compose @composeArgs up -d --build }
-    if ($null -eq $previousWhisperModel) { Remove-Item Env:WHISPER_MODEL -ErrorAction SilentlyContinue }
-    else { $env:WHISPER_MODEL = $previousWhisperModel }
     if ($LASTEXITCODE -ne 0) {
         docker compose @composeArgs ps
-        docker compose @composeArgs logs --tail=100 finalization-worker analytics whisper stt-service
+        docker compose @composeArgs logs --tail=100 finalization-worker analytics nemotron-asr stt-service
         throw 'Сборка или запуск Compose завершились ошибкой.'
     }
 
@@ -111,7 +94,7 @@ try {
 
     if (-not $ready) {
         docker compose @composeArgs ps
-        docker compose @composeArgs logs --tail=100 finalization-worker stt-service analytics whisper
+        docker compose @composeArgs logs --tail=100 finalization-worker stt-service analytics nemotron-asr
         throw 'STT или finalization-worker не стали готовы за 20 минут. Проверьте логи выше.'
     }
 

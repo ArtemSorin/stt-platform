@@ -48,7 +48,7 @@ def main():
         if (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) != (1, 2, 16000):
             raise ValueError("Требуется WAV PCM16 mono 16 кГц")
         speech = audio.readframes(16000 * 8)
-    start = request("/api/test/start", json.dumps({"candidate": "Тест", "whisperEnabled": True}).encode(),
+    start = request("/api/test/start", json.dumps({"candidate": "Тест", "nemotronAsrEnabled": True}).encode(),
                     {"Content-Type": "application/json"})
     session = start["session_id"]
     headers = {"X-Session-Id": session}

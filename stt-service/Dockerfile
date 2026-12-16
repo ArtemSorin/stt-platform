@@ -31,10 +31,15 @@ RUN --mount=type=cache,target=/root/.m2 \
     mvn -B -pl stt-service -am package -DskipTests -P "$sherpa_profile"
 
 
-FROM eclipse-temurin:17-jre AS runtime
+FROM eclipse-temurin:17-jre-noble AS java-runtime
+FROM debian:trixie-slim AS runtime
+COPY --from=java-runtime /opt/java/openjdk /opt/java/openjdk
+ENV JAVA_HOME=/opt/java/openjdk PATH=/opt/java/openjdk/bin:$PATH
 ARG TARGETARCH
+ARG NEMO_DIAR_BACKEND=cpu
 
-RUN apt-get update && apt-get install -y --no-install-recommends curl unzip ca-certificates libarchive-tools libatomic1 \
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates libarchive-tools libatomic1 \
+ && if [ "$NEMO_DIAR_BACKEND" = vulkan ]; then apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers; fi \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /opt/stt
@@ -47,25 +52,15 @@ RUN --mount=type=cache,id=stt-downloads-${TARGETARCH},target=/var/cache/stt-down
       arm64) nemo_arch=aarch64; nemo_sha=56858eaf50d19b05902c043f65d0057352bdc107ae380c41053bfbddfc204bf1 ;; \
       *) echo "Unsupported Linux architecture: $TARGETARCH" >&2; exit 1 ;; \
     esac; \
-    sh /usr/local/bin/download-verified-artifact "https://github.com/NVIDIA/NeMo-Speech.cpp/releases/download/v0.3.0/nemo-speech-0.3.0-linux-${nemo_arch}-cpu.tar.gz" /tmp/nemo.tar.gz "$nemo_sha"; \
+    case "$NEMO_DIAR_BACKEND:$TARGETARCH" in \
+      cpu:*) ;; \
+      vulkan:amd64) nemo_sha=2a8b2ca4610b6ea5d659ba10794526f6e5a77fb1623d52c35272a9fd1f74abac ;; \
+      *) echo "Unsupported diarization backend: $NEMO_DIAR_BACKEND/$TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    sh /usr/local/bin/download-verified-artifact "https://github.com/NVIDIA/NeMo-Speech.cpp/releases/download/v0.3.0/nemo-speech-0.3.0-linux-${nemo_arch}-${NEMO_DIAR_BACKEND}.tar.gz" /tmp/nemo.tar.gz "$nemo_sha"; \
     mkdir /opt/nemo; \
     bsdtar -xzf /tmp/nemo.tar.gz -C /opt/nemo --strip-components=1; \
     rm /tmp/nemo.tar.gz
-
-# Vosk 0.3.45 JAR не содержит Linux ARM64 native library; добавляем официальный ARM64 runtime отдельно.
-RUN --mount=type=cache,id=stt-downloads-${TARGETARCH},target=/var/cache/stt-downloads,sharing=locked \
-    if [ "$TARGETARCH" = arm64 ]; then \
-      sh /usr/local/bin/download-verified-artifact https://github.com/alphacep/vosk-api/releases/download/v0.3.45/vosk-linux-aarch64-0.3.45.zip /tmp/vosk.zip 45e95d37755deb07568e79497d7feba8c03aee5a9e071df29961aa023fd94541; \
-      bsdtar -xf /tmp/vosk.zip -C /tmp; \
-      install -m 755 /tmp/vosk-linux-aarch64-0.3.45/libvosk.so /usr/local/lib/libvosk.so; \
-      ldconfig; \
-      rm -rf /tmp/vosk-linux-aarch64-0.3.45 /tmp/vosk.zip; \
-    fi
-
-RUN --mount=type=cache,id=stt-downloads-${TARGETARCH},target=/var/cache/stt-downloads,sharing=locked \
-    mkdir -p /opt/models \
- && sh /usr/local/bin/download-verified-artifact 'https://huggingface.co/rhasspy/vosk-models/resolve/e7ac2109d134b5f2404ba95389b2fb51916d4cab/ru/vosk-model-small-ru-0.22.zip' /tmp/vosk.zip 961d5ff98a17f4aa6de69864d0aa71fa5bac682301d2b5d17a3f24c5c99a46d4 \
- && unzip -q /tmp/vosk.zip -d /opt/models && rm /tmp/vosk.zip
 
 RUN --mount=type=cache,id=stt-downloads-${TARGETARCH},target=/var/cache/stt-downloads,sharing=locked \
     sh /usr/local/bin/download-verified-artifact 'https://huggingface.co/nvidia/Nemotron-3-Diarization/resolve/f667ed73aee57d40cc39428eb768b4fd87a0a29e/Nemotron-3-Diarization.q8_0.gguf' /opt/models/model.gguf 08456d9e22cd9a323c0364d98375f3746d6e68507ebb705cd46438c534c7a3a1
@@ -75,13 +70,15 @@ RUN --mount=type=cache,id=stt-downloads-${TARGETARCH},target=/var/cache/stt-down
 
 COPY --from=build /src/stt-service/target/stt-service-1.0.0.jar /opt/stt/app.jar
 
-ENV VOSK_MODEL_PATH=/opt/models/vosk-model-small-ru-0.22 \
-    NEMOTRON_LIB=/opt/nemo/lib/libnemo_speech_asr_c.so \
+ENV NEMOTRON_LIB=/opt/nemo/lib/libnemo_speech_asr_c.so \
     NEMOTRON_HOME=/opt/models \
     LD_LIBRARY_PATH=/opt/nemo/lib
 
 RUN mv /opt/models/speaker.onnx /opt/models/speaker_embedding_model.onnx \
  && mkdir -p /data && chown 10001:10001 /data
 
+COPY scripts/check-amd-vram.sh /usr/local/bin/check-amd-vram
+COPY scripts/stt-container-entrypoint.sh /usr/local/bin/stt-container-entrypoint
+
 USER 10001:10001
-ENTRYPOINT ["java", "-Xmx2g", "-jar", "/opt/stt/app.jar"]
+ENTRYPOINT ["sh", "/usr/local/bin/stt-container-entrypoint"]

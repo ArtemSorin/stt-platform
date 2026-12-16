@@ -84,7 +84,7 @@ class JsonHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
-            # Ожидаемо для первого Whisper-запроса, когда его контейнер завершён.
+            # Ожидаемо для первого Nemotron-запроса, когда его контейнер завершён.
             pass
 
     def json(self, status: int, value: object) -> None:
@@ -140,7 +140,7 @@ class AnalyticsHandler(JsonHandler):
             import base64
             self.json(200, {"xlsx": base64.b64encode(self.report).decode(),
                             "report": {"report": {"total": 8, "questions": []},
-                                       "transcriptSource": "whisper"}})
+                                       "transcriptSource": "nemotron-asr"}})
             return
         if self.path == f"/internal/finalization/{INTERVIEW_ID}/complete":
             payload = json.loads(self.body())
@@ -207,7 +207,7 @@ class AnalyticsHandler(JsonHandler):
         self.json(404, {"error": "not_found"})
 
 
-class WhisperHandler(JsonHandler):
+class NemotronHandler(JsonHandler):
     entered: threading.Event
     release: threading.Event
     requests: int = 0
@@ -305,17 +305,17 @@ def main() -> None:
     s3_name = "finalization-s3-" + suffix
     worker_name = "finalization-worker-" + suffix
     network_name = "finalization-test-" + suffix
-    s3_port, analytics_port, whisper_port = free_port(), free_port(), free_port()
+    s3_port, analytics_port, nemotron_port = free_port(), free_port(), free_port()
     token = TOKEN
     state = State()
     report = xlsx_fixture()
     analytics_type = type("TestAnalyticsHandler", (AnalyticsHandler,), {"state": state, "report": report})
-    whisper_entered, whisper_release = threading.Event(), threading.Event()
-    whisper_type = type("TestWhisperHandler", (WhisperHandler,), {
-        "entered": whisper_entered, "release": whisper_release, "requests": 0})
+    nemotron_entered, nemotron_release = threading.Event(), threading.Event()
+    nemotron_type = type("TestNemotronHandler", (NemotronHandler,), {
+        "entered": nemotron_entered, "release": nemotron_release, "requests": 0})
     analytics_server = http.server.ThreadingHTTPServer(("0.0.0.0", analytics_port), analytics_type)
-    whisper_server = http.server.ThreadingHTTPServer(("0.0.0.0", whisper_port), whisper_type)
-    for server in (analytics_server, whisper_server):
+    nemotron_server = http.server.ThreadingHTTPServer(("0.0.0.0", nemotron_port), nemotron_type)
+    for server in (analytics_server, nemotron_server):
         threading.Thread(target=server.serve_forever, daemon=True).start()
 
     worker_started = False
@@ -345,19 +345,19 @@ def main() -> None:
                 "-e", "ARCHIVE_S3_ENDPOINT=http://finalization-s3:8333",
                 "-e", f"ARCHIVE_S3_BUCKET={BUCKET}", "-e", f"ARCHIVE_S3_ACCESS_KEY={ACCESS_KEY}",
                 "-e", f"ARCHIVE_S3_SECRET_KEY={SECRET_KEY}",
-                "-e", f"WHISPER_URL=http://host.docker.internal:{whisper_port}", args.image,
+                "-e", f"NEMOTRON_ASR_URL=http://host.docker.internal:{nemotron_port}", args.image,
             ], check=True, capture_output=True, text=True)
             worker_started = True
 
-            if not whisper_entered.wait(60):
+            if not nemotron_entered.wait(60):
                 logs = subprocess.run(["docker", "logs", worker_name], capture_output=True, text=True).stdout
                 with state.lock:
                     observed = f"state={state.job_state}, попытка={state.attempt}, ошибок={state.failure_count}"
-                raise TimeoutError("Обработчик не дошёл до итогового Whisper (" + observed + "). Логи:\n" + logs[-8000:])
+                raise TimeoutError("Обработчик не дошёл до итогового Nemotron (" + observed + "). Логи:\n" + logs[-8000:])
             subprocess.run(["docker", "kill", worker_name], check=True, capture_output=True)
             state.requeue_after_worker_kill()
             subprocess.run(["docker", "start", worker_name], check=True, capture_output=True)
-            whisper_release.set()
+            nemotron_release.set()
 
             if not state.second_claimed.wait(60):
                 raise TimeoutError("Обработчик не запросил задание после перезапуска")
@@ -399,17 +399,17 @@ def main() -> None:
                 assert "контрольный" in sheet
             transcript = s3.get_object(Bucket=BUCKET, Key=f"interviews/{INTERVIEW_ID}/transcript_md")["Body"].read().decode()
             assert "контрольный" in transcript
-            print("OK: обработчик восстановился после остановки во время Whisper и отказа S3, "
+            print("OK: обработчик восстановился после остановки во время Nemotron и отказа S3, "
                   "повторил публикацию тех же файлов, сверил потерянное подтверждение и очистил staging")
     finally:
-        whisper_release.set()
+        nemotron_release.set()
         if worker_started:
             subprocess.run(["docker", "rm", "-f", worker_name], capture_output=True)
         subprocess.run(["docker", "rm", "-f", s3_name], capture_output=True)
         if network_created:
             subprocess.run(["docker", "network", "rm", network_name], capture_output=True)
         analytics_server.shutdown()
-        whisper_server.shutdown()
+        nemotron_server.shutdown()
 
 
 def _create_bucket(client) -> bool:

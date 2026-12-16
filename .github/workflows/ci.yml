@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master, refactor/stt-diarization-service, refactor/add-fisrt-containerization]
+    branches: [master, refactor/stt-diarization-service, refactor/add-fisrt-containerization, refactor/changing-stt-model-to-nemo]
   pull_request:
     branches: [master]
 
@@ -34,7 +34,7 @@ jobs:
             -e INTERVIEW_EVENTS_TOKEN=ci-test-token-0123456789abcdef0123456789 \
             -e ARCHIVE_S3_ENDPOINT=http://127.0.0.1:9998 -e ARCHIVE_S3_BUCKET=interviews \
             -e ARCHIVE_S3_ACCESS_KEY=ci-test-key -e ARCHIVE_S3_SECRET_KEY=ci-test-secret \
-            -e WHISPER_URL=http://127.0.0.1:9997 finalization-worker:ci
+            -e NEMOTRON_ASR_URL=http://127.0.0.1:9997 finalization-worker:ci
           for attempt in $(seq 1 30); do
             if curl --fail --silent http://127.0.0.1:18090/health; then break; fi
             sleep 2
@@ -70,9 +70,20 @@ jobs:
         run: docker build -f stt-service/Dockerfile -t stt-linux:ci .
       - name: Verify the built image architecture
         run: test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' stt-linux:ci)" = "linux/${{ matrix.architecture }}"
+      - name: Start real Nemotron ASR on native CPU
+        run: |
+          docker build --target cpu -t stt-nemotron-asr:ci stt-service/nemotron-asr
+          docker network create native-stt-ci
+          docker run -d --name nemotron-asr-ci --network native-stt-ci -p 127.0.0.1:19000:9000 stt-nemotron-asr:ci
+          for attempt in $(seq 1 150); do
+            if curl --fail --silent http://127.0.0.1:19000/health; then exit 0; fi
+            sleep 4
+          done
+          docker logs nemotron-asr-ci
+          exit 1
       - name: Start STT and check HTTP readiness
         run: |
-          docker run -d --name stt-ci -p 127.0.0.1:8080:8080 -e STT_BIND_ADDRESS=0.0.0.0 -e DIARIZATION_OUTPUT=/data/diarization -e GATEWAY_OUTPUT=/data/runs -e INTERVIEW_EVENTS_TOKEN=ci-test-token-0123456789abcdef0123456789 stt-linux:ci
+          docker run -d --name stt-ci --network native-stt-ci -e NEMOTRON_ASR_URL=http://nemotron-asr-ci:9000 -p 127.0.0.1:8080:8080 -e STT_BIND_ADDRESS=0.0.0.0 -e DIARIZATION_OUTPUT=/data/diarization -e GATEWAY_OUTPUT=/data/runs -e INTERVIEW_EVENTS_TOKEN=ci-test-token-0123456789abcdef0123456789 stt-linux:ci
           for attempt in $(seq 1 60); do
             if curl --fail --silent http://127.0.0.1:8080/api/status >/dev/null; then break; fi
             sleep 2
@@ -86,8 +97,13 @@ jobs:
             docker logs stt-ci
             exit 1
           fi
-      - name: Load native diarization and Vosk runtimes
-        run: python3 scripts/smoke-native-stt.py --container stt-ci
+      - name: Open native STT WebSocket and run ASR with a Russian speech fixture
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends espeak-ng ffmpeg
+          espeak-ng -v ru -w /tmp/stt-ru.wav 'Добрый день. Проверяем распознавание русской речи.'
+          ffmpeg -y -i /tmp/stt-ru.wav -f s16le -ac 1 -ar 16000 /tmp/stt-ru.pcm
+          python3 -m pip install --user websocket-client==1.9.0
+          python3 scripts/smoke-native-stt.py --audio /tmp/stt-ru.pcm
 
   compose-image-compatibility:
     strategy:
@@ -106,13 +122,21 @@ jobs:
       INTERVIEW_EVENTS_TOKEN: ci-test-token-0123456789abcdef0123456789
     steps:
       - uses: actions/checkout@v4
+      - name: Validate CPU and AMD Compose definitions
+        run: |
+          docker compose config --quiet
+          NEMOTRON_AMD_RENDER_NODE=/dev/dri/renderD128 NEMOTRON_AMD_RENDER_GID=109 docker compose -f compose.yaml -f compose.amd.yaml config --quiet
+          if sh scripts/check-amd-vram.sh 2>/dev/null; then
+            echo "Unrestricted runner unexpectedly passed the strict AMD VRAM guard" >&2
+            exit 1
+          fi
       - name: Pull native database and object-store images
         run: |
           docker compose pull postgres object-store
           test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' postgres:17.6)" = "linux/${{ matrix.architecture }}"
           test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' chrislusf/seaweedfs:4.05)" = "linux/${{ matrix.architecture }}"
       - name: Build remaining native application images
-        run: docker compose build analytics whisper frida finalization-worker
+        run: docker compose build analytics nemotron-asr frida finalization-worker
 
   archive-integration:
     runs-on: ubuntu-latest
@@ -191,11 +215,13 @@ jobs:
       - name: Browser JavaScript tests
         run: node --test stt-service/src/test/js/*.test.cjs
 
-      - name: Whisper HTTP tests with fake backend
-        run: python -m unittest discover -s stt-service/whisper -p 'test_*.py' -v
+      - name: Nemotron ASR HTTP tests with fake backend
+        run: |
+          python -m pip install aiohttp==3.13.3
+          python -m unittest discover -s stt-service/nemotron-asr -p 'test_*.py' -v
 
       - name: FRIDA helper tests with fake backend
         run: python -m unittest discover -s analytics-service/judge -p 'test_*.py' -v
 
       - name: Validate HTTP contracts
-        run: npx --yes @redocly/cli@1.34.2 lint docs/api/stt.openapi.yaml docs/api/analytics.openapi.yaml docs/api/whisper-helper.openapi.yaml docs/api/frida-helper.openapi.yaml
+        run: npx --yes @redocly/cli@1.34.2 lint docs/api/stt.openapi.yaml docs/api/analytics.openapi.yaml docs/api/nemotron-asr.openapi.yaml docs/api/frida-helper.openapi.yaml
