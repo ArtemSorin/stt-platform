@@ -31,7 +31,7 @@ public final class FinalizationTranscriber {
      * @param id ID интервью
      * @param wave проверенный WAV
      * @param journal завершённый журнал
-     * @param input метаданные и резервный таймлайн Vosk
+     * @param input метаданные и резервный таймлайн потокового ASR
      * @param pcm временный путь для извлечения PCM
      * @param whisper клиент сервера распознавания
      * @return итоговый текст и ответы
@@ -42,11 +42,11 @@ public final class FinalizationTranscriber {
         return transcribe(id, wave, journal, input, pcm, whisper, false);
     }
 
-    /** Разрешает резерв Vosk только после исчерпания повторов итогового распознавания.
+    /** Разрешает потоковый резерв только после исчерпания повторов итогового распознавания.
      * @param id ID интервью
      * @param wave проверенный WAV
      * @param journal завершённый журнал
-     * @param input метаданные и резервный таймлайн Vosk
+     * @param input метаданные и резервный таймлайн потокового ASR
      * @param pcm временный путь для извлечения PCM
      * @param whisper клиент сервера распознавания
      * @param allowVoskOnlyFallback разрешить полностью резервную транскрипцию
@@ -80,7 +80,7 @@ public final class FinalizationTranscriber {
                 long last = Math.round(row.path("end").asDouble(-1) * RATE);
                 int channel = "microphone".equals(row.path("source").asText()) ? 1 : 0;
                 if (first < 0 || last < first || last > samples || channel >= channels)
-                    throw new IOException("Некорректные границы слов Vosk");
+                    throw new IOException("Некорректные границы слов потокового ASR");
                 if (last > first) evidence.add(new PostInterviewAsr.SpeechEvidence(channel, first, last,
                         Math.max(1, Math.min(RATE / 5L, (last - first) / 2))));
             }
@@ -91,6 +91,11 @@ public final class FinalizationTranscriber {
             List<Map<String, Object>> rows = builder.build(audio, result.words(), roles, testMode);
             boolean fallbackComplete = true;
             boolean fallbackUsed = false;
+            boolean legacyStream = java.util.stream.StreamSupport.stream(input.path("words").spliterator(), false)
+                    .anyMatch(row -> "vosk".equals(row.path("model").asText()))
+                    && java.util.stream.StreamSupport.stream(input.path("words").spliterator(), false)
+                    .noneMatch(row -> "nemotron_stream".equals(row.path("model").asText()));
+            String streamSource = legacyStream ? "vosk" : "nemotron_stream";
             for (var gap : result.gaps()) {
                 List<PostInterviewAsr.Word> reserve = new ArrayList<>();
                 for (JsonNode row : input.path("words")) {
@@ -114,16 +119,16 @@ public final class FinalizationTranscriber {
                 } else {
                     fallbackUsed = true;
                     for (var row : builder.build(audio, reserve, roles, testMode)) {
-                        row.put("role", row.get("role") + " (резерв Nemotron)");
-                        row.put("model", "nemotron_stream");
+                        row.put("role", row.get("role") + (legacyStream ? " (резерв Vosk)" : " (резерв Nemotron)"));
+                        row.put("model", streamSource);
                         rows.add(row);
                     }
                 }
             }
             if (allowVoskOnlyFallback && result.words().isEmpty() && (!fallbackUsed || !fallbackComplete))
-                throw new IOException("Nemotron ASR недоступен, а резервная транскрипция Vosk неполна");
+                throw new IOException("Nemotron ASR недоступен, а потоковая транскрипция неполна");
             String source = result.gaps().isEmpty() ? "nemotron_batch"
-                    : result.words().isEmpty() ? "nemotron_stream_fallback" : "mixed";
+                    : result.words().isEmpty() ? streamSource + "_fallback" : "mixed";
             List<FinalAnswerAssembler.Word> words = new ArrayList<>();
             for (var row : rows) words.add(new FinalAnswerAssembler.Word(String.valueOf(row.get("word")),
                     Math.round(((Number) row.get("start")).doubleValue() * RATE),
@@ -135,7 +140,7 @@ public final class FinalizationTranscriber {
                 answers.add(Json.map("answerId", interval.answerId(), "questionId", interval.questionId(),
                         "followUpId", interval.followUpId(), "attemptId", interval.attemptId(), "text", answer.text(),
                         "skipped", interval.start() == interval.end() && answer.text().isBlank(),
-                        "source", "nemotron_stream_fallback".equals(source) ? "nemotron_stream" : source,
+                        "source", source.endsWith("_fallback") ? streamSource : source,
                         "transcriptIncomplete", !answer.warnings().isEmpty()));
             }
             var asked = new InterviewJournalReplay().readAskedQuestions(journal, id, samples);

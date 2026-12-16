@@ -84,8 +84,9 @@ class FinalizationTranscriberTest {
         assertTrue(result.words().stream().anyMatch(word -> "Интервьюер 1".equals(word.get("role"))));
     }
 
-    @Test
-    void onlyUsesExplicitVoskFallbackAfterRetriesAndRejectsMissingFallback() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"vosk", "nemotron_stream"})
+    void preservesStreamProvenanceAfterRetriesAndRejectsMissingFallback(String engine) throws Exception {
         String id = java.util.UUID.randomUUID().toString();
         Path pcm = directory.resolve("fallback.pcm"), wave = directory.resolve("fallback.wav");
         Path journal = directory.resolve("fallback.jsonl");
@@ -94,7 +95,7 @@ class FinalizationTranscriberTest {
         writeCompleteJournal(id, journal, 16000);
         var input = Json.tree("{\"schemaVersion\":1,\"sessionId\":\"" + id
                 + "\",\"sampleRate\":16000,\"samples\":16000,\"channels\":1,\"testMode\":true,"
-                + "\"words\":[{\"model\":\"vosk\",\"source\":\"system\",\"start\":0.1,\"end\":0.4,\"word\":\"резерв\"}],\"roles\":[]}");
+                + "\"words\":[{\"model\":\"" + engine + "\",\"source\":\"system\",\"start\":0.1,\"end\":0.4,\"word\":\"резерв\"}],\"roles\":[]}");
         var whisper = mock(NemotronAsrClient.class);
         when(whisper.post(anyString(), any(byte[].class))).thenReturn(new NemotronAsrClient.Reply(503, "недоступен"));
         var transcriber = new FinalizationTranscriber();
@@ -103,9 +104,10 @@ class FinalizationTranscriberTest {
                 directory.resolve("retry.pcm"), whisper));
         var fallback = transcriber.transcribe(id, wave, journal, input,
                 directory.resolve("fallback-output.pcm"), whisper, true);
-        assertEquals("nemotron_stream_fallback", fallback.source());
+        assertEquals(engine + "_fallback", fallback.source());
+        assertEquals(engine, fallback.answers().get(0).get("source"));
         assertEquals("резерв", fallback.answers().get(0).get("text"));
-        assertTrue(fallback.words().stream().anyMatch(word -> String.valueOf(word.get("role")).contains("резерв Nemotron")));
+        assertTrue(fallback.words().stream().anyMatch(word -> String.valueOf(word.get("role")).contains(engine.equals("vosk") ? "резерв Vosk" : "резерв Nemotron")));
 
         var noReserve = input.deepCopy();
         ((com.fasterxml.jackson.databind.node.ObjectNode) noReserve).set("words", Json.MAPPER.createArrayNode());
