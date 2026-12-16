@@ -16,7 +16,7 @@
 Откройте Windows PowerShell 5.1. PowerShell 7 тоже поддерживается.
 
 ```powershell
-git clone -b refactor/report-at-the-end https://github.com/ArtemSorin/stt-platform.git
+git clone -b refactor/changing-stt-model-to-nemo https://github.com/ArtemSorin/stt-platform.git
 Set-Location stt-platform
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-pilot.ps1
 ```
@@ -28,7 +28,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-pilot.ps1
 Оба компьютера должны видеть друг друга в доверенной локальной сети. На втором ноутбуке запустите Docker Desktop с Linux-контейнерами и откройте Windows PowerShell **от имени администратора**. Клонируйте ту же ветку, что и на основном ноутбуке:
 
 ```powershell
-git clone -b refactor/report-at-the-end https://github.com/ArtemSorin/stt-platform.git
+git clone -b refactor/changing-stt-model-to-nemo https://github.com/ArtemSorin/stt-platform.git
 Set-Location stt-platform
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-remote-frida.ps1
 ```
@@ -38,7 +38,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-remote-frida
 Для повторного запуска той же версии выполните команду скрипта ещё раз. При обновлении на втором ноутбуке сначала fast-forward-обновите ветку, затем запустите скрипт:
 
 ```powershell
-git pull --ff-only origin refactor/report-at-the-end
+git pull --ff-only origin refactor/changing-stt-model-to-nemo
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-remote-frida.ps1
 ```
 
@@ -61,7 +61,7 @@ $env:REMOTE_FRIDA_URL='http://192.168.1.25:9100'; powershell -NoProfile -Executi
 Запустите Docker Desktop и откройте Terminal:
 
 ```sh
-git clone -b refactor/report-at-the-end https://github.com/ArtemSorin/stt-platform.git
+git clone -b refactor/changing-stt-model-to-nemo https://github.com/ArtemSorin/stt-platform.git
 cd stt-platform
 sh ./scripts/start-pilot.sh
 ```
@@ -73,12 +73,12 @@ sh ./scripts/start-pilot.sh
 Убедитесь, что Docker Engine запущен и текущий пользователь может выполнять `docker` из своего терминала:
 
 ```sh
-git clone -b refactor/report-at-the-end https://github.com/ArtemSorin/stt-platform.git
+git clone -b refactor/changing-stt-model-to-nemo https://github.com/ArtemSorin/stt-platform.git
 cd stt-platform
 sh ./scripts/start-pilot.sh
 ```
 
-Скрипт использует архитектуру Docker Engine: `amd64` или `arm64`.
+Скрипт использует архитектуру Docker Engine: `amd64` или `arm64`. На Linux с Radeon RX 9070 XT см. [профиль AMD и проверку лимита 4 GiB](nemotron-asr.md).
 
 ## После запуска
 
@@ -121,4 +121,4 @@ docker compose exec stt-service uname -m
 
 Нагрузочный поток с реальными моделями можно запустить так: `python scripts/smoke-archive.py <контрольный-моноканальный-wav> --duration-seconds 600 --load-only --container <имя-stt-service>`. В нагрузочном режиме первые 8 секунд входной записи повторяются до заданной длительности; этот сценарий проверяет темп и очередь, но не разнообразие диалога. Без `--load-only` скрипт дополнительно завершает интервью и проверяет архивные WAV, транскрипции, JSON и XLSX. Текущие результаты и ограничения см. в [журнале проекта](project-journal.md) и [исследовании очереди](../specs/006-diarization-fallback/research.md).
 
-При сбое запуска скрипт показывает состояние контейнеров и последние логи ключевых сервисов. Их можно запросить отдельно: `docker compose logs --tail=200 stt-service analytics whisper finalization-worker`.
+При сбое запуска скрипт показывает состояние контейнеров и последние логи ключевых сервисов. Их можно запросить отдельно: `docker compose logs --tail=200 stt-service analytics nemotron-asr finalization-worker`.

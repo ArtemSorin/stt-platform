@@ -3,7 +3,7 @@ info:
   title: STT и диаризация — HTTP API
   version: 1.0.0
   description: >-
-    Локальный API stt-service. Включает браузерные маршруты и API Vosk/Whisper.
+    Локальный API stt-service. Включает браузерные маршруты и API Nemotron ASR.
     Диаризация управляется внутри процесса и отдельного HTTP-контроллера не имеет. Браузер передаёт PCM16 little-endian,
     16 кГц: два синхронных канала в основном режиме или моно в тестовом; идентификатор передаётся заголовком X-Session-Id.
 servers:
@@ -13,7 +13,7 @@ security: []
 tags:
   - name: Браузерное интервью
     description: Локальный HTTP API страницы интервью на STT-сервисе.
-  - name: Vosk и Whisper
+  - name: Nemotron ASR
     description: Потоковое распознавание и опциональный второй проход.
 paths:
   /api/interviews/{id}:
@@ -128,7 +128,7 @@ paths:
                   type: string
                   maxLength: 60
                   description: Имя в отчёте
-                whisperEnabled:
+                nemotronAsrEnabled:
                   type: boolean
                   default: false
               additionalProperties: false
@@ -193,7 +193,7 @@ paths:
       tags: [Браузерное интервью]
       operationId: sendInterviewAudio
       summary: Передать аудиокадр интервью
-      description: Моно-режим. В тестовом сценарии весь звук сохраняется для итогового Whisper, а в оценку направляется только активный ответ.
+      description: Моно-режим. В тестовом сценарии весь звук сохраняется для итогового Nemotron ASR, а в оценку направляется только активный ответ.
       parameters:
         - $ref: '#/components/parameters/SessionIdRequired'
         - $ref: '#/components/parameters/Sequence'
@@ -223,7 +223,7 @@ paths:
         - $ref: '#/components/parameters/Sequence'
       requestBody:
         required: true
-        description: PCM16 little-endian, 16 кГц; чередуются системный сэмпл и сэмпл микрофона. До 0,64 с на каждый канал. В live Vosk и диаризацию поступает системный канал; микрофон сохраняется для итоговой транскрипции Whisper.
+        description: PCM16 little-endian, 16 кГц; чередуются системный сэмпл и сэмпл микрофона. До 0,64 с на каждый канал. В потоковый Nemotron ASR и диаризацию поступает системный канал; микрофон сохраняется для итоговой транскрипции Nemotron ASR.
         content:
           application/octet-stream:
             schema: {type: string, format: binary}
@@ -413,11 +413,11 @@ paths:
           description: Отчёт не найден
         '502':
           description: Analytics недоступен
-  /api/whisper/status:
+  /api/nemotron-asr/status:
     get:
-      tags: [Vosk и Whisper]
-      operationId: getWhisperStatus
-      summary: Проверить настройку и доступность Whisper
+      tags: [Nemotron ASR]
+      operationId: getNemotronAsrStatus
+      summary: Проверить настройку и доступность Nemotron ASR
       responses:
         '200':
           description: Состояние helper-сервера
@@ -430,10 +430,10 @@ paths:
                   reachable: {type: boolean}
                   url: {type: string}
                 required: [configured, reachable, url]
-  /api/whisper/transcribe:
+  /api/nemotron-asr/transcribe:
     post:
-      tags: [Vosk и Whisper]
-      operationId: transcribeWithWhisper
+      tags: [Nemotron ASR]
+      operationId: transcribeWithNemotronAsr
       summary: Выполнить текстовый второй проход
       requestBody:
         $ref: '#/components/requestBodies/PcmFrame'
@@ -444,13 +444,13 @@ paths:
             text/plain:
               schema: {type: string}
         '502':
-          description: Whisper helper недоступен
+          description: Nemotron ASR sidecar недоступен
         '503':
-          description: Whisper не настроен или запрос прерван
-  /api/whisper/transcribe-json:
+          description: Nemotron ASR не настроен или запрос прерван
+  /api/nemotron-asr/transcribe-json:
     post:
-      tags: [Vosk и Whisper]
-      operationId: transcribeWithWhisperWords
+      tags: [Nemotron ASR]
+      operationId: transcribeWithNemotronAsrWords
       summary: Получить текст и временные метки слов
       requestBody:
         $ref: '#/components/requestBodies/PcmFrame'
@@ -460,11 +460,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/WhisperResult'
+                $ref: '#/components/schemas/NemotronAsrResult'
         '502':
-          description: Whisper helper недоступен
+          description: Nemotron ASR sidecar недоступен
         '503':
-          description: Whisper не настроен или запрос прерван
+          description: Nemotron ASR не настроен или запрос прерван
 components:
   parameters:
     SessionId:
@@ -559,7 +559,7 @@ components:
             transcript_error: {type: string}
             transcript_progress:
               type: [object, 'null']
-              description: Число обработанных и общее число каналов итогового прохода Whisper.
+              description: Число обработанных и общее число каналов итогового прохода Nemotron ASR.
               properties:
                 done: {type: integer, minimum: 0}
                 total: {type: integer, minimum: 0}
@@ -572,7 +572,7 @@ components:
         error: {type: string}
       required: [error]
       additionalProperties: false
-    WhisperResult:
+    NemotronAsrResult:
       type: object
       properties:
         text: {type: string}

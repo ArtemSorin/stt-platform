@@ -1,0 +1,118 @@
+openapi: 3.1.0
+info:
+  title: Nemotron ASR
+  version: 1.0.0
+  description: Internal PCM adapter for NeMo Speech. The realtime WebSocket contract is documented in docs/nemotron-asr.md.
+servers:
+  - url: http://nemotron-asr:9000
+security: []
+tags:
+  - name: ASR
+    description: Recognition in the private Compose network.
+paths:
+  /health:
+    get:
+      operationId: getAsrReadiness
+      tags: [ASR]
+      summary: Check whether the native model is ready
+      responses:
+        '200':
+          description: The native model is ready
+        '503':
+          description: The native model is loading or unavailable
+  /transcribe:
+    post:
+      operationId: transcribeAsText
+      tags: [ASR]
+      summary: Transcribe PCM and return the text
+      requestBody:
+        $ref: '#/components/requestBodies/PCM'
+      responses:
+        '200':
+          description: UTF-8 text
+          content:
+            text/plain:
+              schema:
+                type: string
+        '400':
+          description: Odd PCM byte count
+        '502':
+          description: Native ASR error
+        '503':
+          description: Native ASR unavailable
+  /transcribe-json:
+    post:
+      operationId: transcribeWithWords
+      tags: [ASR]
+      summary: Transcribe PCM with real word timestamps
+      requestBody:
+        $ref: '#/components/requestBodies/PCM'
+      responses:
+        '200':
+          description: Transcript and buffer-relative word timestamps in seconds
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transcript'
+        '400':
+          description: Odd PCM byte count
+        '502':
+          description: Native ASR error
+        '503':
+          description: Native ASR unavailable
+  /transcribe-json-vad:
+    post:
+      operationId: transcribeFirstPassWithWords
+      tags: [ASR]
+      summary: Compatibility alias for the primary final pass
+      description: This alias uses the same model and wire contract; it does not invoke a separate VAD model.
+      requestBody:
+        $ref: '#/components/requestBodies/PCM'
+      responses:
+        '200':
+          description: Transcript and word timestamps
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transcript'
+        '400':
+          description: Odd PCM byte count
+        '502':
+          description: Native ASR error
+        '503':
+          description: Native ASR unavailable
+components:
+  requestBodies:
+    PCM:
+      description: Headerless mono PCM16 little endian at 16000 Hz.
+      required: true
+      content:
+        application/octet-stream:
+          schema:
+            type: string
+            format: binary
+  schemas:
+    Transcript:
+      type: object
+      required: [text, words]
+      properties:
+        text:
+          type: string
+        words:
+          type: array
+          items:
+            type: object
+            required: [word, start, end, confidence]
+            properties:
+              word:
+                type: string
+              start:
+                type: number
+                minimum: 0
+              end:
+                type: number
+                minimum: 0
+              confidence:
+                type: number
+                minimum: 0
+                maximum: 1
