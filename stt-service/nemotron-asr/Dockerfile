@@ -39,7 +39,7 @@ ENTRYPOINT ["python", "/app/server.py"]
 FROM runtime AS amd
 COPY --from=build-amd /opt/nemo /opt/nemo
 RUN apt-get update && apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 && rm -rf /var/lib/apt/lists/*
-ENV NEMOTRON_ASR_DEVICE=vulkan
+ENV NEMOTRON_ASR_DEVICE=vulkan VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json
 
 FROM runtime AS cpu
 COPY --from=build-cpu /opt/nemo /opt/nemo
