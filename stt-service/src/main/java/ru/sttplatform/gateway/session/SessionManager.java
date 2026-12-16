@@ -15,7 +15,7 @@ import ru.sttplatform.gateway.config.GatewayProperties;
 import ru.sttplatform.diarization.session.DiarizationSession;
 import ru.sttplatform.diarization.session.SessionException;
 import ru.sttplatform.diarization.session.SessionRegistry;
-import ru.sttplatform.stt.whisper.WhisperClient;
+import ru.sttplatform.stt.nemotron.NemotronAsrClient;
 import ru.sttplatform.stt.transcript.TranscriptStore;
 import ru.sttplatform.stt.integration.IntegrationProperties;
 
@@ -85,7 +85,7 @@ public class SessionManager {
      * @param whisper клиент локального Whisper helper
      * @param integrationProps настройки аудиопотока
      */
-    public SessionManager(SessionRegistry diarizationSessions, GatewayProperties props, WhisperClient whisper,
+    public SessionManager(SessionRegistry diarizationSessions, GatewayProperties props, NemotronAsrClient whisper,
                           IntegrationProperties integrationProps) {
         this.diarizationSessions = diarizationSessions;
         this.props = props;
@@ -94,7 +94,7 @@ public class SessionManager {
         this.whisperClient = whisper;
     }
 
-    private final WhisperClient whisperClient;
+    private final NemotronAsrClient whisperClient;
 
     /**
      * Начинает интервью: локальные модели диаризации загружаются и ждут эталон.

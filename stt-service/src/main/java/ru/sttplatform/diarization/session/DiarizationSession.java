@@ -74,7 +74,7 @@ public final class DiarizationSession {
                 + "-" + id.substring(0, 8));
         Files.createDirectories(root);
         diarizer = new NemotronStream(DiarizationProperties.path(props.nemoLib(), "nemo-lib"),
-                DiarizationProperties.path(props.nemoModel(), "nemo-model"), props.preset());
+                DiarizationProperties.path(props.nemoModel(), "nemo-model"), props.preset(), props.nemotronGpu());
         try {
             extractor = Embeddings.extractor(DiarizationProperties.path(props.speakerModel(), "speaker-model"),
                     props.numThreads());

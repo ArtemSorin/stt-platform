@@ -1,7 +1,7 @@
 package ru.sttplatform.stt.transcript;
 
 import org.junit.jupiter.api.Test;
-import ru.sttplatform.stt.whisper.WhisperClient;
+import ru.sttplatform.stt.nemotron.NemotronAsrClient;
 
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -9,15 +9,15 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
-class LiveWhisperChunksTest {
+class LiveAsrChunksTest {
     @Test void dispatchesAtThirtySecondsAndReusesResultsAfterRetraction() throws Exception {
-        WhisperClient client = mock(WhisperClient.class);
+        NemotronAsrClient client = mock(NemotronAsrClient.class);
         AtomicInteger calls = new AtomicInteger();
         when(client.post(eq("/transcribe-json"), any(byte[].class))).thenAnswer(call -> {
             calls.incrementAndGet();
-            return new WhisperClient.Reply(200, "{\"words\":[{\"word\":\"да\",\"start\":0,\"end\":0.1}]}");
+            return new NemotronAsrClient.Reply(200, "{\"words\":[{\"word\":\"да\",\"start\":0,\"end\":0.1}]}");
         });
-        var attempt = new LiveWhisperChunks(client, Runnable::run, 100);
+        var attempt = new LiveAsrChunks(client, Runnable::run, 100);
         attempt.append(100, new byte[29 * 32_000]);
         assertEquals(0, calls.get());
         attempt.append(100 + 29 * 16_000L, new byte[32_000]);

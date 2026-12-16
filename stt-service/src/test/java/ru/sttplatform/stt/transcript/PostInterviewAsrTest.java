@@ -2,7 +2,7 @@ package ru.sttplatform.stt.transcript;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import ru.sttplatform.stt.whisper.WhisperClient;
+import ru.sttplatform.stt.nemotron.NemotronAsrClient;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -17,17 +17,17 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
-class PostInterviewWhisperTest {
+class PostInterviewAsrTest {
     @TempDir Path directory;
 
     @Test void recordsAlignedChannelsAndProcessesEverySecondOnlyAfterSeal() throws Exception {
-        WhisperClient client = mock(WhisperClient.class);
+        NemotronAsrClient client = mock(NemotronAsrClient.class);
         List<Integer> seen = new ArrayList<>();
         when(client.post(eq("/transcribe-json-vad"), any(byte[].class))).thenAnswer(call -> {
             byte[] pcm = call.getArgument(1);
             assertEquals(25 * 16_000 * 2, pcm.length);
             seen.add((int) pcm[0]);
-            return new WhisperClient.Reply(200, "{\"words\":[{\"word\":\"слово\",\"start\":1,\"end\":1.2}]}");
+            return new NemotronAsrClient.Reply(200, "{\"words\":[{\"word\":\"слово\",\"start\":1,\"end\":1.2}]}");
         });
         Path path;
         try (InterviewAudioSpool source = new InterviewAudioSpool(directory, "session", true)) {
@@ -43,60 +43,80 @@ class PostInterviewWhisperTest {
             assertEquals(1, source.read(0, 0, 1)[0]);
             assertEquals(2, source.read(1, 0, 1)[0]);
             List<Integer> progress = new ArrayList<>();
-            var result = new PostInterviewWhisper(source).transcribe(List.of(), client, (done, total) -> {
+            var result = new PostInterviewAsr(source).transcribe(List.of(), client, (done, total) -> {
                 assertEquals(2, total); progress.add(done);
             });
             assertEquals(List.of(1, 2), seen);
             assertEquals(List.of(0, 1, 2), progress);
             assertEquals(List.of(16_000L, 16_000L),
-                    result.words().stream().map(PostInterviewWhisper.Word::start).toList());
+                    result.words().stream().map(PostInterviewAsr.Word::start).toList());
             source.delete();
         }
         assertFalse(Files.exists(path));
     }
 
+    @Test void streamsLongRecordingsInBoundedBlocksAndPreservesAbsoluteOffsets() throws Exception {
+        NemotronAsrClient client = mock(NemotronAsrClient.class);
+        List<Integer> received = new ArrayList<>();
+        when(client.post(eq("/transcribe-json-vad"), any(byte[].class))).thenAnswer(call -> {
+            received.add(((byte[]) call.getArgument(1)).length);
+            double start = received.size() == 1 ? 1 : 0.75;
+            return new NemotronAsrClient.Reply(200,
+                    "{\"words\":[{\"word\":\"слово\",\"start\":" + start + ",\"end\":" + (start + .2) + "}]}");
+        });
+        try (InterviewAudioSpool spool = new InterviewAudioSpool(directory, "two-blocks", false)) {
+            long length = PostInterviewAsr.BLOCK_SAMPLES + 16_000;
+            spool.append(0, new byte[(int) length * 2], null);
+            spool.seal(length);
+            var result = new PostInterviewAsr(spool).transcribe(List.of(), client, (done, total) -> {});
+            assertEquals(List.of(120 * 32_000 + 16_000, 32_000 + 16_000), received);
+            assertEquals(List.of(16_000L, PostInterviewAsr.BLOCK_SAMPLES + 4_000),
+                    result.words().stream().map(PostInterviewAsr.Word::start).toList());
+        }
+    }
+
     @Test void retriesAnEmptySpeechChunkAndRejectsRepeatedFailureButAcceptsSilence() throws Exception {
-        WhisperClient client = mock(WhisperClient.class);
-        when(client.post(anyString(), any(byte[].class))).thenReturn(new WhisperClient.Reply(200, "{\"words\":[]}"));
+        NemotronAsrClient client = mock(NemotronAsrClient.class);
+        when(client.post(anyString(), any(byte[].class))).thenReturn(new NemotronAsrClient.Reply(200, "{\"words\":[]}"));
         try (InterviewAudioSpool source = new InterviewAudioSpool(directory, "session", false)) {
             source.append(0, new byte[32_000], null); source.seal(16_000);
-            var pass = new PostInterviewWhisper(source);
+            var pass = new PostInterviewAsr(source);
             assertTrue(pass.transcribe(List.of(), client, (a, b) -> {}).words().isEmpty());
             verify(client).post(eq("/transcribe-json-vad"), any(byte[].class));
 
             clearInvocations(client);
-            assertEquals(1, pass.transcribe(List.of(new PostInterviewWhisper.SpeechEvidence(0, 0, 16_000)), client, (a, b) -> {}).gaps().size());
+            assertEquals(1, pass.transcribe(List.of(new PostInterviewAsr.SpeechEvidence(0, 0, 16_000)), client, (a, b) -> {}).gaps().size());
             verify(client).post(eq("/transcribe-json-vad"), any(byte[].class));
             verify(client, times(2)).post(eq("/transcribe-json"), any(byte[].class));
 
             clearInvocations(client);
-            assertEquals(1, pass.transcribe(List.of(new PostInterviewWhisper.SpeechEvidence(0, 4_000, 5_600, 800)), client, (a, b) -> {}).gaps().size());
+            assertEquals(1, pass.transcribe(List.of(new PostInterviewAsr.SpeechEvidence(0, 4_000, 5_600, 800)), client, (a, b) -> {}).gaps().size());
             verify(client).post(eq("/transcribe-json-vad"), any(byte[].class));
             verify(client, times(2)).post(eq("/transcribe-json"), any(byte[].class));
         }
     }
 
     @Test void mergesNearbyUncoveredEvidenceAndRetriesItWithoutVad() throws Exception {
-        WhisperClient client = mock(WhisperClient.class);
-        when(client.post(eq("/transcribe-json-vad"), any(byte[].class))).thenReturn(new WhisperClient.Reply(200,
+        NemotronAsrClient client = mock(NemotronAsrClient.class);
+        when(client.post(eq("/transcribe-json-vad"), any(byte[].class))).thenReturn(new NemotronAsrClient.Reply(200,
                 "{\"words\":[{\"word\":\"первое\",\"start\":2.1,\"end\":2.5,\"confidence\":0.9}]}"));
         when(client.post(eq("/transcribe-json"), any(byte[].class))).thenAnswer(call -> {
             byte[] pcm = call.getArgument(1);
             assertEquals(2 * 16_000 * 2, pcm.length);
-            return new WhisperClient.Reply(200,
+            return new NemotronAsrClient.Reply(200,
                     "{\"words\":[{\"word\":\"тихое\",\"start\":0.6,\"end\":1.4,\"confidence\":0.8}]}" );
         });
         try (InterviewAudioSpool source = new InterviewAudioSpool(directory, "vad-retry", false)) {
             source.append(0, new byte[20 * 32_000], null);
             source.seal(20L * 16_000);
-            var result = new PostInterviewWhisper(source).transcribe(List.of(
-                    new PostInterviewWhisper.SpeechEvidence(0, 10L * 16_000, 10L * 16_000 + 3_200, 1_000),
-                    new PostInterviewWhisper.SpeechEvidence(0, 10L * 16_000 + 12_800, 11L * 16_000, 1_000)),
+            var result = new PostInterviewAsr(source).transcribe(List.of(
+                    new PostInterviewAsr.SpeechEvidence(0, 10L * 16_000, 10L * 16_000 + 3_200, 1_000),
+                    new PostInterviewAsr.SpeechEvidence(0, 10L * 16_000 + 12_800, 11L * 16_000, 1_000)),
                     client, (a, b) -> {});
 
-            assertEquals(List.of("первое", "тихое"), result.words().stream().map(PostInterviewWhisper.Word::text).toList());
+            assertEquals(List.of("первое", "тихое"), result.words().stream().map(PostInterviewAsr.Word::text).toList());
             assertEquals(List.of(2L * 16_000 + 1_600, 10L * 16_000 + 1_600),
-                    result.words().stream().map(PostInterviewWhisper.Word::start).toList());
+                    result.words().stream().map(PostInterviewAsr.Word::start).toList());
             assertTrue(result.gaps().isEmpty());
             verify(client).post(eq("/transcribe-json-vad"), any(byte[].class));
             verify(client).post(eq("/transcribe-json"), any(byte[].class));
@@ -104,16 +124,16 @@ class PostInterviewWhisperTest {
     }
 
     @Test void retriesInvalidResponsesBeforeReturningWholeChannel() throws Exception {
-        WhisperClient client = mock(WhisperClient.class);
+        NemotronAsrClient client = mock(NemotronAsrClient.class);
         AtomicInteger calls = new AtomicInteger();
         when(client.post(anyString(), any(byte[].class))).thenAnswer(call -> switch (calls.getAndIncrement()) {
-            case 0 -> new WhisperClient.Reply(500, "error");
-            case 1 -> new WhisperClient.Reply(200, "{\"words\":[{\"word\":\"граница\",\"start\":10.8,\"end\":11.18,\"confidence\":0.8}]}");
-            default -> new WhisperClient.Reply(200, "{\"words\":[{\"word\":\"граница\",\"start\":0.34,\"end\":0.7,\"confidence\":0.9}]}");
+            case 0 -> new NemotronAsrClient.Reply(500, "error");
+            case 1 -> new NemotronAsrClient.Reply(200, "{\"words\":[{\"word\":\"граница\",\"start\":10.8,\"end\":11.18,\"confidence\":0.8}]}");
+            default -> new NemotronAsrClient.Reply(200, "{\"words\":[{\"word\":\"граница\",\"start\":0.34,\"end\":0.7,\"confidence\":0.9}]}");
         });
         try (InterviewAudioSpool source = new InterviewAudioSpool(directory, "session", false)) {
             source.append(0, new byte[24 * 32_000], null); source.seal(24 * 16_000L);
-            var result = new PostInterviewWhisper(source).transcribe(List.of(), client, (a, b) -> {});
+            var result = new PostInterviewAsr(source).transcribe(List.of(), client, (a, b) -> {});
             assertEquals(1, result.words().size());
             assertEquals(0.8, result.words().get(0).confidence());
             assertEquals(2, calls.get());
@@ -121,19 +141,19 @@ class PostInterviewWhisperTest {
     }
 
     @Test void splitsOnlyAfterWholeChannelFailsAndKeepsWordsOnBothSides() throws Exception {
-        WhisperClient client = mock(WhisperClient.class);
+        NemotronAsrClient client = mock(NemotronAsrClient.class);
         AtomicInteger calls = new AtomicInteger();
         when(client.post(anyString(), any(byte[].class))).thenAnswer(call -> {
             int n = calls.getAndIncrement();
-            if (n < 2) return new WhisperClient.Reply(503, "error");
+            if (n < 2) return new NemotronAsrClient.Reply(503, "error");
             return n == 2
-                    ? new WhisperClient.Reply(200, "{\"words\":[{\"word\":\"первое\",\"start\":10.4,\"end\":10.8}]}")
-                    : new WhisperClient.Reply(200, "{\"words\":[{\"word\":\"второе\",\"start\":0.6,\"end\":0.8}]}");
+                    ? new NemotronAsrClient.Reply(200, "{\"words\":[{\"word\":\"первое\",\"start\":10.4,\"end\":10.8}]}")
+                    : new NemotronAsrClient.Reply(200, "{\"words\":[{\"word\":\"второе\",\"start\":0.6,\"end\":0.8}]}");
         });
         try (InterviewAudioSpool source = new InterviewAudioSpool(directory, "edge", false)) {
             source.append(0, new byte[22 * 32_000], null); source.seal(22L * 16_000);
-            var result = new PostInterviewWhisper(source).transcribe(
-                    List.of(new PostInterviewWhisper.SpeechEvidence(0, 10 * 16_000 + 6_400, 10 * 16_000 + 12_800, 1)),
+            var result = new PostInterviewAsr(source).transcribe(
+                    List.of(new PostInterviewAsr.SpeechEvidence(0, 10 * 16_000 + 6_400, 10 * 16_000 + 12_800, 1)),
                     client, (a, b) -> {});
             assertEquals(4, calls.get());
             assertEquals(2, result.words().size());
@@ -143,12 +163,12 @@ class PostInterviewWhisperTest {
     }
 
     @Test void returnsUnresolvedSpeechGapsForVoskFallback() throws Exception {
-        WhisperClient client = mock(WhisperClient.class);
-        when(client.post(anyString(), any(byte[].class))).thenReturn(new WhisperClient.Reply(200, "{\"words\":[]}"));
+        NemotronAsrClient client = mock(NemotronAsrClient.class);
+        when(client.post(anyString(), any(byte[].class))).thenReturn(new NemotronAsrClient.Reply(200, "{\"words\":[]}"));
         try (InterviewAudioSpool source = new InterviewAudioSpool(directory, "edge", false)) {
             source.append(0, new byte[22 * 32_000], null); source.seal(22L * 16_000);
-            var result = new PostInterviewWhisper(source).transcribe(
-                    List.of(new PostInterviewWhisper.SpeechEvidence(0, 10 * 16_000, 11 * 16_000)), client, (a, b) -> {});
+            var result = new PostInterviewAsr(source).transcribe(
+                    List.of(new PostInterviewAsr.SpeechEvidence(0, 10 * 16_000, 11 * 16_000)), client, (a, b) -> {});
             assertEquals(1, result.gaps().size());
             assertEquals(10 * 16_000L, result.gaps().get(0).start());
             assertEquals(11 * 16_000L, result.gaps().get(0).end());

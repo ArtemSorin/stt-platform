@@ -10,7 +10,7 @@ import ru.sttplatform.diarization.session.SessionRegistry;
 import ru.sttplatform.gateway.config.GatewayProperties;
 import ru.sttplatform.stt.integration.IntegrationProperties;
 import ru.sttplatform.stt.transcript.InterviewAudioSpool;
-import ru.sttplatform.stt.whisper.WhisperClient;
+import ru.sttplatform.stt.nemotron.NemotronAsrClient;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -30,7 +30,7 @@ class TranscriptFinalizationTest {
 
     @Test void publishedFallbackKeepsTheOriginalRecording() throws Exception {
         var manager = new SessionManager(mock(SessionRegistry.class), new GatewayProperties(null, null, root.toString()),
-                mock(WhisperClient.class), mock(IntegrationProperties.class));
+                mock(NemotronAsrClient.class), mock(IntegrationProperties.class));
         var constructor = Class.forName("ru.sttplatform.gateway.session.SessionManager$Active").getDeclaredConstructor(String.class);
         constructor.setAccessible(true);
         Object active = constructor.newInstance(UUID.randomUUID().toString());
@@ -49,7 +49,7 @@ class TranscriptFinalizationTest {
 
     @Test void reportFailureDoesNotHideSuccessfulTranscriptAndFailedPassDoesNotPublish() throws Exception {
         var manager = new SessionManager(mock(SessionRegistry.class), new GatewayProperties(null, null, root.toString()),
-                mock(WhisperClient.class), mock(IntegrationProperties.class));
+                mock(NemotronAsrClient.class), mock(IntegrationProperties.class));
         var constructor = Class.forName("ru.sttplatform.gateway.session.SessionManager$Active").getDeclaredConstructor(String.class);
         constructor.setAccessible(true);
         String id = UUID.randomUUID().toString();
@@ -79,7 +79,7 @@ class TranscriptFinalizationTest {
 
     @Test void failedPublicationRecordsErrorAndKeepsAudio() throws Exception {
         var manager = new SessionManager(mock(SessionRegistry.class), new GatewayProperties(null, null, root.toString()),
-                mock(WhisperClient.class), mock(IntegrationProperties.class));
+                mock(NemotronAsrClient.class), mock(IntegrationProperties.class));
         var constructor = Class.forName("ru.sttplatform.gateway.session.SessionManager$Active").getDeclaredConstructor(String.class);
         constructor.setAccessible(true);
         Object active = constructor.newInstance(UUID.randomUUID().toString());
@@ -102,13 +102,13 @@ class TranscriptFinalizationTest {
         Path output = Files.createDirectory(root.resolve("session"));
         Path timingPath = output.resolve("transcription-timing.json");
         if (timingFileBlocked) Files.createDirectory(timingPath);
-        WhisperClient client = mock(WhisperClient.class);
+        NemotronAsrClient client = mock(NemotronAsrClient.class);
         AtomicInteger calls = new AtomicInteger();
         when(client.post(eq("/transcribe-json-vad"), any(byte[].class))).thenAnswer(call -> {
             int attempt = calls.getAndIncrement();
-            if (attempt == 0) return new WhisperClient.Reply(503, "temporary error");
+            if (attempt == 0) return new NemotronAsrClient.Reply(503, "temporary error");
             String word = attempt == 1 ? "система" : "микрофон";
-            return new WhisperClient.Reply(200, "{\"words\":[{\"word\":\"" + word
+            return new NemotronAsrClient.Reply(200, "{\"words\":[{\"word\":\"" + word
                     + "\",\"start\":0.1,\"end\":0.2}]}");
         });
         try (var audio = new InterviewAudioSpool(root.resolve("audio"), id, true)) {

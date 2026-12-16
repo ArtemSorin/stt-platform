@@ -5,8 +5,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.test.util.ReflectionTestUtils;
 import ru.sttplatform.common.json.Json;
 import ru.sttplatform.common.ws.WsPeer;
-import ru.sttplatform.stt.transcript.LiveWhisperChunks;
-import ru.sttplatform.stt.whisper.WhisperClient;
+import ru.sttplatform.stt.transcript.LiveAsrChunks;
+import ru.sttplatform.stt.nemotron.NemotronAsrClient;
 
 import java.io.BufferedWriter;
 import java.io.StringWriter;
@@ -24,14 +24,14 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
-class LiveWhisperFlowTest {
+class LiveAsrFlowTest {
     @TempDir Path directory;
 
     @Test void longAttemptIsCombinedAndAcceptedThroughAnalyticsAcknowledgement() throws Exception {
-        WhisperClient client = mock(WhisperClient.class);
-        when(client.post(anyString(), any(byte[].class))).thenReturn(new WhisperClient.Reply(200,
+        NemotronAsrClient client = mock(NemotronAsrClient.class);
+        when(client.post(anyString(), any(byte[].class))).thenReturn(new NemotronAsrClient.Reply(200,
                 "{\"words\":[{\"word\":\"слово\",\"start\":0.1,\"end\":0.4}]}"));
-        var chunks = new LiveWhisperChunks(client, Runnable::run, 0);
+        var chunks = new LiveAsrChunks(client, Runnable::run, 0);
         chunks.append(0, new byte[30 * 32_000]);
         verify(client).post(anyString(), any(byte[].class));
         chunks.append(30 * 16_000L, new byte[32_000]);
@@ -63,11 +63,11 @@ class LiveWhisperFlowTest {
     }
 
     @Test void cancelledAnswerDoesNotSendLateResult() throws Exception {
-        WhisperClient client = mock(WhisperClient.class);
-        when(client.post(anyString(), any(byte[].class))).thenReturn(new WhisperClient.Reply(200,
+        NemotronAsrClient client = mock(NemotronAsrClient.class);
+        when(client.post(anyString(), any(byte[].class))).thenReturn(new NemotronAsrClient.Reply(200,
                 "{\"words\":[{\"word\":\"слово\",\"start\":0.1,\"end\":0.4}]}"));
         List<Runnable> queued = new ArrayList<>();
-        var chunks = new LiveWhisperChunks(client, queued::add, 0);
+        var chunks = new LiveAsrChunks(client, queued::add, 0);
         chunks.append(0, new byte[30 * 32_000]);
         var orchestrator = mock(Orchestrator.class, CALLS_REAL_METHODS);
         var peer = mock(WsPeer.class); when(peer.isOpen()).thenReturn(true);

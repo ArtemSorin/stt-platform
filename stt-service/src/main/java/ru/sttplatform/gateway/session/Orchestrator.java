@@ -10,11 +10,11 @@ import ru.sttplatform.common.ws.WsPeer;
 import ru.sttplatform.diarization.roles.OnlineRoles;
 import ru.sttplatform.stt.integration.EndpointDetector;
 import ru.sttplatform.stt.integration.IntegrationProperties;
-import ru.sttplatform.stt.whisper.WhisperClient;
-import ru.sttplatform.stt.transcript.PostInterviewWhisper;
+import ru.sttplatform.stt.nemotron.NemotronAsrClient;
+import ru.sttplatform.stt.transcript.PostInterviewAsr;
 import ru.sttplatform.stt.transcript.InterviewAudioSpool;
 import ru.sttplatform.stt.transcript.FinalTranscriptBuilder;
-import ru.sttplatform.stt.transcript.LiveWhisperChunks;
+import ru.sttplatform.stt.transcript.LiveAsrChunks;
 import ru.sttplatform.stt.transcript.ArchiveWave;
 
 import java.io.BufferedWriter;
@@ -172,7 +172,7 @@ public final class Orchestrator implements AutoCloseable {
     private final IntegrationProperties integrationProps;
     /** VAD обрабатывает только уже подтверждённую речь кандидата; второй ASR не создаётся. */
     private final EndpointDetector candidateDetector;
-    private final WhisperClient whisperClient;
+    private final NemotronAsrClient whisperClient;
     private final InterviewAudioSpool audioSpool;
     private final String sessionId;
     private final boolean whisperEnabled;
@@ -189,9 +189,9 @@ public final class Orchestrator implements AutoCloseable {
     private Object confirmedQuestionSequence;
     private final Thread sttWorker;
     private final ThreadPoolExecutor liveWhisperExecutor;
-    private final Map<Long, LiveWhisperChunks> liveByStart = new ConcurrentHashMap<>();
-    private final Map<Long, LiveWhisperChunks> liveByAttempt = new ConcurrentHashMap<>();
-    private LiveWhisperChunks activeLiveWhisper;
+    private final Map<Long, LiveAsrChunks> liveByStart = new ConcurrentHashMap<>();
+    private final Map<Long, LiveAsrChunks> liveByAttempt = new ConcurrentHashMap<>();
+    private LiveAsrChunks activeLiveWhisper;
     private final Set<Integer> cancelledWhisperAnswers = ConcurrentHashMap.newKeySet();
     private final Map<Integer, JsonNode> pendingWhisperWords = new ConcurrentHashMap<>();
     private final Map<Integer, CompletableFuture<Void>> whisperCompletion = new ConcurrentHashMap<>();
@@ -252,14 +252,14 @@ public final class Orchestrator implements AutoCloseable {
      * @param sttBaseUrl адрес STT-сервиса
      * @param analyticsBaseUrl адрес сервиса аналитики
      * @param sessionId идентификатор интервью
-     * @param whisperEnabled включено ли уточнение через Whisper
+     * @param whisperEnabled включено ли уточнение через Nemotron ASR
      * @param integrationProps настройки определения конца ответа
-     * @param whisperClient HTTP-клиент помощника Whisper
+     * @param whisperClient HTTP-клиент помощника Nemotron ASR
      * @throws java.io.IOException если не удалось открыть журналы сессии
      */
     public Orchestrator(Path directory, String sttBaseUrl, String analyticsBaseUrl,
                          String sessionId, boolean whisperEnabled,
-                        IntegrationProperties integrationProps, WhisperClient whisperClient) throws java.io.IOException {
+                        IntegrationProperties integrationProps, NemotronAsrClient whisperClient) throws java.io.IOException {
         this(directory, sttBaseUrl, analyticsBaseUrl, sessionId, whisperEnabled,
                 integrationProps, whisperClient, false);
     }
@@ -269,15 +269,15 @@ public final class Orchestrator implements AutoCloseable {
      * @param sttBaseUrl адрес STT-сервиса
      * @param analyticsBaseUrl адрес сервиса аналитики
      * @param sessionId идентификатор интервью
-     * @param whisperEnabled включено ли уточнение через Whisper
+     * @param whisperEnabled включено ли уточнение через Nemotron ASR
      * @param integrationProps настройки определения конца ответа
-     * @param whisperClient HTTP-клиент помощника Whisper
+     * @param whisperClient HTTP-клиент помощника Nemotron ASR
      * @param testMode отключает диаризацию для изолированного теста аналитики
      * @throws java.io.IOException если не удалось открыть журналы сессии
      */
     public Orchestrator(Path directory, String sttBaseUrl, String analyticsBaseUrl,
                          String sessionId, boolean whisperEnabled,
-                        IntegrationProperties integrationProps, WhisperClient whisperClient,
+                        IntegrationProperties integrationProps, NemotronAsrClient whisperClient,
                         boolean testMode) throws java.io.IOException {
         this(directory, sttBaseUrl, analyticsBaseUrl, sessionId, whisperEnabled,
                 integrationProps, whisperClient, testMode, "");
@@ -288,16 +288,16 @@ public final class Orchestrator implements AutoCloseable {
      * @param sttBaseUrl адрес STT-сервиса
      * @param analyticsBaseUrl адрес сервиса аналитики
      * @param sessionId идентификатор интервью
-     * @param whisperEnabled включено ли уточнение через Whisper
+     * @param whisperEnabled включено ли уточнение через Nemotron ASR
      * @param integrationProps настройки определения конца ответа
-     * @param whisperClient HTTP-клиент помощника Whisper
+     * @param whisperClient HTTP-клиент помощника Nemotron ASR
      * @param testMode отключает диаризацию для изолированного теста аналитики
      * @param candidateName имя кандидата для отчёта
      * @throws java.io.IOException если не удалось открыть журналы сессии
      */
     public Orchestrator(Path directory, String sttBaseUrl, String analyticsBaseUrl,
                          String sessionId, boolean whisperEnabled,
-                        IntegrationProperties integrationProps, WhisperClient whisperClient,
+                        IntegrationProperties integrationProps, NemotronAsrClient whisperClient,
                         boolean testMode, String candidateName) throws java.io.IOException {
         this(directory, sttBaseUrl, analyticsBaseUrl, sessionId, whisperEnabled,
                 integrationProps, whisperClient, testMode, candidateName, false);
@@ -309,7 +309,7 @@ public final class Orchestrator implements AutoCloseable {
      */
     public Orchestrator(Path directory, String sttBaseUrl, String analyticsBaseUrl,
                          String sessionId, boolean whisperEnabled,
-                        IntegrationProperties integrationProps, WhisperClient whisperClient,
+                        IntegrationProperties integrationProps, NemotronAsrClient whisperClient,
                         boolean testMode, String candidateName, boolean separateChannels) throws java.io.IOException {
         this(directory, sttBaseUrl, analyticsBaseUrl, sessionId, whisperEnabled,
                 integrationProps, whisperClient, testMode, candidateName, separateChannels,
@@ -321,9 +321,9 @@ public final class Orchestrator implements AutoCloseable {
      * @param sttBaseUrl адрес STT
      * @param analyticsBaseUrl адрес аналитики
      * @param sessionId идентификатор сессии
-     * @param whisperEnabled доступен ли Whisper
+     * @param whisperEnabled доступен ли Nemotron ASR
      * @param integrationProps настройки интеграции
-     * @param whisperClient клиент Whisper
+     * @param whisperClient клиент Nemotron ASR
      * @param testMode тестовый сценарий
      * @param candidateName имя кандидата
      * @param separateChannels передаются ли два канала
@@ -332,7 +332,7 @@ public final class Orchestrator implements AutoCloseable {
      */
     public Orchestrator(Path directory, String sttBaseUrl, String analyticsBaseUrl,
                          String sessionId, boolean whisperEnabled,
-                        IntegrationProperties integrationProps, WhisperClient whisperClient,
+                        IntegrationProperties integrationProps, NemotronAsrClient whisperClient,
                         boolean testMode, String candidateName, boolean separateChannels,
                         Path spoolDirectory) throws java.io.IOException {
         this(directory, sttBaseUrl, analyticsBaseUrl, sessionId, whisperEnabled,
@@ -342,7 +342,7 @@ public final class Orchestrator implements AutoCloseable {
     /** Создаёт оркестратор с итоговой оценкой после полной транскрипции. */
     public Orchestrator(Path directory, String sttBaseUrl, String analyticsBaseUrl,
                          String sessionId, boolean whisperEnabled,
-                        IntegrationProperties integrationProps, WhisperClient whisperClient,
+                        IntegrationProperties integrationProps, NemotronAsrClient whisperClient,
                         boolean testMode, String candidateName, boolean separateChannels,
                         Path spoolDirectory, boolean deferredFinalReport) throws java.io.IOException {
         this.deferredFinalReport = deferredFinalReport;
@@ -362,7 +362,7 @@ public final class Orchestrator implements AutoCloseable {
                 }) : null;
         Files.createDirectories(directory);
         InterviewAudioSpool createdSpool = null;
-        // В отложенном режиме сохраняем исходную запись и при выключенном Whisper,
+        // В отложенном режиме сохраняем исходную запись и при выключенном Nemotron ASR,
         // чтобы после резервного отчёта её можно было обработать повторно.
         if (whisperEnabled || deferredFinalReport) {
             try { createdSpool = new InterviewAudioSpool(spoolDirectory, sessionId, separateChannels); }
@@ -432,7 +432,7 @@ public final class Orchestrator implements AutoCloseable {
                                 "spokenText", question == null ? null : question.get("spoken"),
                                 "questionSequence", question == null ? null : question.get("sequence")));
                 if (event.get("audioStartSample") instanceof Number start) {
-                    LiveWhisperChunks attempt = liveByStart.remove(start.longValue());
+                    LiveAsrChunks attempt = liveByStart.remove(start.longValue());
                     if (attempt != null) liveByAttempt.put(currentAttemptId, attempt);
                 }
             } else {
@@ -495,7 +495,7 @@ public final class Orchestrator implements AutoCloseable {
                 && Math.min(end, span.end()) > Math.max(start, span.start()));
     }
 
-    /** Отправляет аналитике снимок текста и состояние VAD без нового вызова Vosk. */
+    /** Отправляет аналитике снимок текста и состояние VAD без нового вызова Nemotron ASR. */
     private void sendCandidateFrame(String type, String text, int samples, double rms, long first, long end) {
         sendAnalytics(Json.map("type", "frame", "audioStartSample", first, "audioEndSample", end,
                 "samples", samples, "rms", rms, "asrMs", 0,
@@ -526,7 +526,7 @@ public final class Orchestrator implements AutoCloseable {
         return Math.sqrt(sum / (pcm.length / 2));
     }
 
-    /** Передаёт кадр PCM единственному потоку Vosk и фиксирует его позицию на общей шкале.
+    /** Передаёт кадр PCM единственному потоку Nemotron ASR и фиксирует его позицию на общей шкале.
      * @param firstSample индекс первого сэмпла кадра
      * @param block бинарный PCM16-кадр
      */
@@ -547,7 +547,7 @@ public final class Orchestrator implements AutoCloseable {
         if (firstSample != capturedSamples) throw new IllegalStateException("Разрыв общей шкалы аудиосэмплов.");
         if (!sttQueue.offer(block)) {
             sttQueueOverflowCount++;
-            failure = "Очередь Vosk переполнена; STT отстаёт от захвата.";
+            failure = "Очередь Nemotron ASR переполнена; STT отстаёт от захвата.";
             logQuietly(Json.map("type", "stt_overflow", "audio_start_s", firstSample / (double) RATE));
             throw new IllegalStateException(failure);
         }
@@ -695,7 +695,7 @@ public final class Orchestrator implements AutoCloseable {
                 "start_sample", fallbackStartSample));
     }
 
-    /** Принимает синхронные каналы: системный — в live STT, оба — в запись для Whisper.
+    /** Принимает синхронные каналы: системный — в live STT, оба — в запись для Nemotron ASR.
      * @param firstSample позиция первого сэмпла обоих источников
      * @param system системный звук в PCM16
      * @param microphone микрофон в PCM16
@@ -710,7 +710,7 @@ public final class Orchestrator implements AutoCloseable {
         microphoneSamples += microphone.length / 2L;
     }
 
-    /** Сопоставляет новые интервалы говорящих со словами общего потока Vosk.
+    /** Сопоставляет новые интервалы говорящих со словами общего потока Nemotron ASR.
      * После резерва сохраняет результаты уже принятых кадров только до его границы.
      * @param segments новые сегменты диаризации
      * @param activeSegments текущие предварительные интервалы говорящих
@@ -964,7 +964,7 @@ public final class Orchestrator implements AutoCloseable {
         if (liveWhisperExecutor != null) {
             liveByStart.clear();
             liveByAttempt.clear();
-            activeLiveWhisper = new LiveWhisperChunks(whisperClient, liveWhisperExecutor, readySample);
+            activeLiveWhisper = new LiveAsrChunks(whisperClient, liveWhisperExecutor, readySample);
             liveByStart.put(readySample, activeLiveWhisper);
         }
         liveWhisperNextSample = readySample;
@@ -1070,7 +1070,7 @@ public final class Orchestrator implements AutoCloseable {
                     "end", Json.round(end / (double) RATE, 3),
                     "role", role(start, end),
                     "role_status", roleStatus(start, end),
-                    "source", source, "model", "vosk",
+                    "source", source, "model", "nemotron_stream",
                     "status", "final".equals(type) ? "final" : "preliminary",
                     "confidence", word.hasNonNull("confidence") ? word.path("confidence").asDouble() : null);
             words.add(row);
@@ -1139,7 +1139,7 @@ public final class Orchestrator implements AutoCloseable {
     private void reviseRoles() {
         boolean changed = false;
         for (Map<String, Object> word : currentWords()) {
-            if ("microphone".equals(word.get("source")) || "whisper".equals(word.get("model"))) continue;
+            if ("microphone".equals(word.get("source")) || "nemotron_batch".equals(word.get("model"))) continue;
             long start = Math.round(((Number) word.get("start")).doubleValue() * RATE);
             long end = Math.round(((Number) word.get("end")).doubleValue() * RATE);
             String updated = role(start, end);
@@ -1159,7 +1159,7 @@ public final class Orchestrator implements AutoCloseable {
         }
     }
 
-    /** Обновляет текст ответа после нового результата Vosk или уточнения роли. */
+    /** Обновляет текст ответа после нового результата Nemotron ASR или уточнения роли. */
     private void publishCandidateTextSnapshot() {
         if (!answerArmed) return;
         long through = separateChannels ? gatedSamples : capturedSamples;
@@ -1169,7 +1169,7 @@ public final class Orchestrator implements AutoCloseable {
         sendCandidateFrame("snapshot", text, 0, 0, through, through);
     }
 
-    /** Собирает текст текущего ответа кандидата из общей временной шкалы Vosk. */
+    /** Собирает текст текущего ответа кандидата из общей временной шкалы Nemotron ASR. */
     private void requestCandidatePeek() {
         List<Map<String, Object>> answerWords = candidateWords(separateChannels ? gatedSamples : capturedSamples);
         String candidateText = wordsText(answerWords);
@@ -1206,7 +1206,7 @@ public final class Orchestrator implements AutoCloseable {
     /** Возвращает слова кандидата из единственной live-транскрипции с уже назначенной ролью. */
     private List<Map<String, Object>> candidateWords(long throughSample) {
         return currentWords().stream()
-                .filter(word -> "vosk".equals(word.get("model")) && (testMode
+                .filter(word -> "nemotron_stream".equals(word.get("model")) && (testMode
                         || ("Кандидат".equals(word.get("role")) && "confirmed".equals(word.get("role_status")))
                         || (diarizationFallback && "Кандидат".equals(word.get("role"))
                         && "fallback".equals(word.get("role_status")))))
@@ -1327,7 +1327,7 @@ public final class Orchestrator implements AutoCloseable {
                 if (cancelledFuture != null) cancelledFuture.complete(null);
                 int cancelled = lastWhisperAnswerId;
                 acceptedWhisperRanges.remove(cancelled);
-                finalWords.removeIf(word -> "whisper".equals(word.get("model")) && Integer.valueOf(cancelled).equals(word.get("answer_id")));
+                finalWords.removeIf(word -> "nemotron_batch".equals(word.get("model")) && Integer.valueOf(cancelled).equals(word.get("answer_id")));
                 markWhisperReplacements();
                 writeTimeline();
             }
@@ -1404,11 +1404,11 @@ public final class Orchestrator implements AutoCloseable {
                     long end = base + Math.round(word.path("end").asDouble() * RATE);
                     if (word.path("word").asText("").isBlank()) continue;
                     refinedWords.add(Json.map("word", word.path("word").asText(""),
-                            "word_id", "whisper:" + answerId + ":" + refinedWords.size(),
+                            "word_id", "nemotron_batch:" + answerId + ":" + refinedWords.size(),
                             "start", Json.round(start / (double) RATE, 3),
                             "end", Json.round(end / (double) RATE, 3),
                             "role", "Кандидат", "role_status", "confirmed", "source", "candidate_gated",
-                            "model", "whisper", "status", "final", "answer_id", answerId,
+                            "model", "nemotron_batch", "status", "final", "answer_id", answerId,
                             "confidence", word.hasNonNull("confidence") ? word.path("confidence").asDouble() : null));
                 }
                 if (!refinedWords.isEmpty()) {
@@ -1460,8 +1460,8 @@ public final class Orchestrator implements AutoCloseable {
     private void startWhisperRefinement(int answerId) {
         if (!whisperEnabled || answerId <= 0) return;
         long attemptId = answerAttempts.getOrDefault(answerId, currentAttemptId);
-        LiveWhisperChunks attempt = liveByAttempt.get(attemptId);
-        List<CompletableFuture<LiveWhisperChunks.Chunk>> parts = attempt == null ? List.of() : attempt.snapshot();
+        LiveAsrChunks attempt = liveByAttempt.get(attemptId);
+        List<CompletableFuture<LiveAsrChunks.Chunk>> parts = attempt == null ? List.of() : attempt.snapshot();
         if (parts.isEmpty()) {
             sendAnalytics(Json.map("type", "refine_done", "answerId", answerId, "attemptId", attemptId,
                     "error", "Для уточнения нет аудио ответа."));
@@ -1475,8 +1475,8 @@ public final class Orchestrator implements AutoCloseable {
             boolean sent = false;
             try {
                 List<Map<String, Object>> words = new ArrayList<>();
-                for (CompletableFuture<LiveWhisperChunks.Chunk> part : parts) {
-                    LiveWhisperChunks.Chunk chunk = part.get(120, TimeUnit.SECONDS);
+                for (CompletableFuture<LiveAsrChunks.Chunk> part : parts) {
+                    LiveAsrChunks.Chunk chunk = part.get(120, TimeUnit.SECONDS);
                     if (cancelledWhisperAnswers.contains(answerId)) return;
                     for (JsonNode word : chunk.words()) {
                         if (!word.path("start").isNumber() || !word.path("end").isNumber()) continue;
@@ -1494,7 +1494,7 @@ public final class Orchestrator implements AutoCloseable {
                         .collect(java.util.stream.Collectors.joining(" ")).trim();
                 if (text.isBlank()) {
                     sendAnalytics(Json.map("type", "refine_done", "answerId", answerId, "attemptId", attemptId,
-                            "error", "Whisper не вернул подтверждённую речь кандидата."));
+                            "error", "Nemotron ASR не вернул подтверждённую речь кандидата."));
                     return;
                 }
                 if (cancelledWhisperAnswers.contains(answerId)) return;
@@ -1508,9 +1508,9 @@ public final class Orchestrator implements AutoCloseable {
                 if (!cancelledWhisperAnswers.contains(answerId)) {
                     try {
                         sendAnalytics(Json.map("type", "refine_done", "answerId", answerId, "attemptId", attemptId,
-                                "error", "Ошибка Whisper: " + error.getMessage()));
+                                "error", "Ошибка Nemotron ASR: " + error.getMessage()));
                     } catch (RuntimeException sendError) {
-                        failure = "Не удалось отправить результат Whisper: " + sendError;
+                        failure = "Не удалось отправить результат Nemotron ASR: " + sendError;
                     }
                 }
             } finally {
@@ -1622,7 +1622,7 @@ public final class Orchestrator implements AutoCloseable {
             signalEnd(sttQueue, sttWorker, "Vosk");
             sttWorker.join(30_000);
             if (sttWorker.isAlive()) {
-                failure = "Очередь Vosk не успела завершиться за 30 секунд.";
+                failure = "Очередь Nemotron ASR не успела завершиться за 30 секунд.";
                 sttWorker.interrupt();
             }
             if (!sttWorker.isAlive()) {
@@ -1648,7 +1648,7 @@ public final class Orchestrator implements AutoCloseable {
                     CompletableFuture.allOf(whisperCompletion.values().toArray(new CompletableFuture<?>[0]))
                             .get(125, TimeUnit.SECONDS);
                 } catch (java.util.concurrent.TimeoutException timeout) {
-                    logQuietly(Json.map("type", "whisper_timeout", "message", "Whisper не подтвердил уточнение; сохраняем исходный Vosk."));
+                    logQuietly(Json.map("type", "whisper_timeout", "message", "Nemotron ASR не подтвердил уточнение; сохраняем исходный Nemotron ASR."));
                 }
             }
         }
@@ -1662,13 +1662,13 @@ public final class Orchestrator implements AutoCloseable {
             catch (Throwable error) {
                 if (error instanceof InterruptedException) Thread.currentThread().interrupt();
                 whisperState = "ошибка повторного прохода";
-                transcriptError = "Не удалось обработать полную запись Whisper: " + error.getMessage();
+                transcriptError = "Не удалось обработать полную запись Nemotron ASR: " + error.getMessage();
                 log.error("Итоговая транскрипция не завершилась; аудиозапись сохранена для диагностики", error);
                 logQuietly(Json.map("type", "whisper_postprocess_error", "error", error.toString(),
                         "fallback", "none"));
             }
         } else if (audioSpool == null && transcriptError == null)
-            transcriptError = "Whisper выключен: полная транскрипция недоступна.";
+            transcriptError = "Nemotron ASR выключен: полная транскрипция недоступна.";
         synchronized (this) { writeSummary(reportReceived.getCount() == 0 && failure == null); }
     }
 
@@ -1721,23 +1721,23 @@ public final class Orchestrator implements AutoCloseable {
                     // Даже при потере канала дописываем накопленные данные для диагностики.
                     audioSpool.seal(capturedSamples);
                     if (!whisperEnabled && transcriptError == null)
-                        transcriptError = "Whisper выключен: полная транскрипция недоступна.";
+                        transcriptError = "Nemotron ASR выключен: полная транскрипция недоступна.";
                     if (transcriptError == null) postprocessWhisper();
                 } catch (java.io.IOException error) {
-                    String detail = "Не удалось завершить запись или обработку Whisper: " + error.getMessage();
+                    String detail = "Не удалось завершить запись или обработку Nemotron ASR: " + error.getMessage();
                     transcriptError = transcriptError == null ? detail : transcriptError + " " + detail;
-                    log.warn("Итоговая транскрипция недоступна; используется Vosk", error);
+                    log.warn("Итоговая транскрипция недоступна; используется Nemotron ASR", error);
                 }
-            } else if (transcriptError == null) transcriptError = "Whisper выключен: полная транскрипция недоступна.";
+            } else if (transcriptError == null) transcriptError = "Nemotron ASR выключен: полная транскрипция недоступна.";
             boolean fallback = fullTranscriptWords == null;
-            String finalSource = fallback ? "vosk" : transcriptFallback ? "mixed" : "whisper";
+            String finalSource = fallback ? "nemotron_stream" : transcriptFallback ? "mixed" : "nemotron_batch";
             // Частично распознанная запись сохраняет слова обоих распознавателей.
             List<Map<String, Object>> rows = fallback ? finalWords : fullTranscriptWords;
             List<FinalAnswerAssembler.Word> words = new ArrayList<>();
             for (Map<String, Object> row : rows) {
                 if (!(row.get("start") instanceof Number start) || !(row.get("end") instanceof Number end)) continue;
                 String model = String.valueOf(row.get("model"));
-                if (fallback && !"vosk".equals(model)) continue;
+                if (fallback && !"nemotron_stream".equals(model)) continue;
                 String source = testMode ? "test" : String.valueOf(row.get("source"));
                 words.add(new FinalAnswerAssembler.Word(String.valueOf(row.get("word")),
                         Math.round(start.doubleValue() * RATE), Math.round(end.doubleValue() * RATE),
@@ -1775,24 +1775,24 @@ public final class Orchestrator implements AutoCloseable {
     private void postprocessWhisper() throws java.io.IOException, InterruptedException {
         try { transcriptTiming = new TranscriptTiming(directory, sessionId, separateChannels, testMode); }
         catch (Exception error) { log.warn("Не удалось подготовить замеры транскрипции: {}", error.toString()); }
-        List<PostInterviewWhisper.SpeechEvidence> evidence = new ArrayList<>();
+        List<PostInterviewAsr.SpeechEvidence> evidence = new ArrayList<>();
         List<FinalTranscriptBuilder.SpeakerSpan> roles = new ArrayList<>();
         synchronized (this) {
             postprocessStarted = true;
             for (FinalTranscriptBuilder.SpeakerSpan span : finalDiarizationSpans) {
-                evidence.add(new PostInterviewWhisper.SpeechEvidence(0, span.start(), span.end()));
+                evidence.add(new PostInterviewAsr.SpeechEvidence(0, span.start(), span.end()));
                 roles.add(span);
             }
             for (Map<String, Object> row : finalWords) {
-                if (!"vosk".equals(row.get("model")) || !(row.get("start") instanceof Number start)
+                if (!"nemotron_stream".equals(row.get("model")) || !(row.get("start") instanceof Number start)
                         || !(row.get("end") instanceof Number end)) continue;
                 int channel = "microphone".equals(row.get("source")) ? 1 : 0;
                 long first = Math.round(start.doubleValue() * RATE), last = Math.round(end.doubleValue() * RATE);
-                if (last > first) evidence.add(new PostInterviewWhisper.SpeechEvidence(channel, first, last,
+                if (last > first) evidence.add(new PostInterviewAsr.SpeechEvidence(channel, first, last,
                         Math.max(1, Math.min(RATE / 5L, (last - first) / 2))));
             }
         }
-        PostInterviewWhisper.Result result = new PostInterviewWhisper(audioSpool).transcribe(evidence, whisperClient,
+        PostInterviewAsr.Result result = new PostInterviewAsr(audioSpool).transcribe(evidence, whisperClient,
                 (done, total) -> {
                     transcriptChunksDone = done;
                     transcriptChunksTotal = total;
@@ -1800,14 +1800,14 @@ public final class Orchestrator implements AutoCloseable {
                     catch (Exception error) { log.warn("Не удалось измерить время канала: {}", error.toString()); }
                 });
         if (deferredFinalReport && result.words().isEmpty() && !result.gaps().isEmpty())
-            throw new java.io.IOException("Whisper не распознал ни один канал; итоговая транскрипция недоступна");
+            throw new java.io.IOException("Nemotron ASR не распознал ни один канал; итоговая транскрипция недоступна");
         List<Map<String, Object>> rows = new FinalTranscriptBuilder().build(audioSpool, result.words(), roles, testMode);
-        for (PostInterviewWhisper.Gap gap : result.gaps()) {
-            List<PostInterviewWhisper.Word> reserve = new ArrayList<>();
+        for (PostInterviewAsr.Gap gap : result.gaps()) {
+            List<PostInterviewAsr.Word> reserve = new ArrayList<>();
             synchronized (this) {
                 for (Map<String, Object> word : finalWords) {
                     int channel = "microphone".equals(word.get("source")) ? 1 : 0;
-                    if (!"vosk".equals(word.get("model")) || channel != gap.channel()
+                    if (!"nemotron_stream".equals(word.get("model")) || channel != gap.channel()
                             || !(word.get("start") instanceof Number start) || !(word.get("end") instanceof Number end)) continue;
                     long first = Math.round(start.doubleValue() * RATE), last = Math.round(end.doubleValue() * RATE);
                     long midpoint = first + (last - first) / 2;
@@ -1815,7 +1815,7 @@ public final class Orchestrator implements AutoCloseable {
                     boolean covered = result.words().stream().anyMatch(existing -> existing.channel() == channel
                             && midpoint >= existing.start() && midpoint < existing.end());
                     if (midpoint >= gap.start() && midpoint < gap.end() && !covered)
-                        reserve.add(new PostInterviewWhisper.Word(channel, String.valueOf(word.get("word")), first, last, -1, null));
+                        reserve.add(new PostInterviewAsr.Word(channel, String.valueOf(word.get("word")), first, last, -1, null));
                 }
             }
             if (reserve.isEmpty()) {
@@ -1827,8 +1827,8 @@ public final class Orchestrator implements AutoCloseable {
             } else {
                 List<Map<String, Object>> fallbackRows = new FinalTranscriptBuilder().build(audioSpool, reserve, roles, testMode);
                 for (Map<String, Object> row : fallbackRows) {
-                    row.put("role", row.get("role") + " (резерв Vosk)");
-                    row.put("model", "vosk");
+                    row.put("role", row.get("role") + " (резерв Nemotron)");
+                    row.put("model", "nemotron_stream");
                     row.put("word_id", "fallback:" + gap.channel() + ":" + gap.start() + ":" + row.get("word_id"));
                 }
                 rows.addAll(fallbackRows);
@@ -1836,12 +1836,12 @@ public final class Orchestrator implements AutoCloseable {
             logQuietly(Json.map("type", "whisper_postprocess_gap", "channel", gap.channel(),
                     "start_s", Json.round(gap.start() / (double) RATE, 3),
                     "end_s", Json.round(gap.end() / (double) RATE, 3),
-                    "fallback", reserve.isEmpty() ? "unavailable" : "vosk", "words", reserve.size()));
+                    "fallback", reserve.isEmpty() ? "unavailable" : "nemotron_stream", "words", reserve.size()));
         }
         transcriptFallback = !result.gaps().isEmpty();
         synchronized (this) {
             fullTranscriptWords = List.copyOf(rows);
-            for (PostInterviewWhisper.Chunk chunk : result.chunks())
+            for (PostInterviewAsr.Chunk chunk : result.chunks())
                 logQuietly(Json.map("type", "whisper_postprocess_chunk", "channel", chunk.channel(),
                         "start_s", Json.round(chunk.start() / (double) RATE, 3),
                         "end_s", Json.round(chunk.end() / (double) RATE, 3), "words", chunk.words()));
@@ -1860,7 +1860,7 @@ public final class Orchestrator implements AutoCloseable {
 
     private void markWhisperReplacements() {
         for (Map<String, Object> word : finalWords) {
-            if (!"vosk".equals(word.get("model"))) continue;
+            if (!"nemotron_stream".equals(word.get("model"))) continue;
             if ("replaced_by_whisper".equals(word.get("status"))) word.put("status", "final");
             if (!"Кандидат".equals(word.get("role"))) continue;
             long start = Math.round(((Number) word.get("start")).doubleValue() * RATE);

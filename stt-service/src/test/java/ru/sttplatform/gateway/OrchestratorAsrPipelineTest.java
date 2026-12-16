@@ -9,7 +9,7 @@ import org.junit.jupiter.api.io.TempDir;
 import ru.sttplatform.common.json.Json;
 import ru.sttplatform.gateway.session.Orchestrator;
 import ru.sttplatform.stt.integration.IntegrationProperties;
-import ru.sttplatform.stt.whisper.WhisperClient;
+import ru.sttplatform.stt.nemotron.NemotronAsrClient;
 import ru.sttplatform.testsupport.MiniWsServer;
 
 import java.nio.charset.StandardCharsets;
@@ -31,7 +31,7 @@ import static ru.sttplatform.testsupport.MiniWsServer.await;
  * и возвращает аналитике {@code refined} + {@code refine_done}. Whisper НЕ участвует в принятии решения —
  * решение уже принято по тексту Vosk; уточнение только исправляет текст отчёта.
  */
-class OrchestratorWhisperPipelineTest {
+class OrchestratorAsrPipelineTest {
 
     /** Предел текстового сообщения во внутреннем канале аналитики (WebSocketConfig.setMaxTextMessageBufferSize). */
     static final int ANALYTICS_MAX_TEXT_BYTES = 32 * 1024;
@@ -42,7 +42,7 @@ class OrchestratorWhisperPipelineTest {
     final List<Integer> receivedBytes = new CopyOnWriteArrayList<>();
     final AtomicInteger outSeq = new AtomicInteger(1);
     Orchestrator orchestrator;
-    WhisperClient whisper;
+    NemotronAsrClient whisper;
     long nextSample;
 
     @BeforeEach
@@ -57,7 +57,7 @@ class OrchestratorWhisperPipelineTest {
                 received.add(event);
             } catch (Exception e) { throw new IllegalStateException(e); }
         };
-        whisper = mock(WhisperClient.class);
+        whisper = mock(NemotronAsrClient.class);
         orchestrator = new Orchestrator(dir.resolve("out"), stt.httpUrl(), analytics.httpUrl(), "w1", true,
                 new IntegrationProperties(null, null), whisper, true, "Иван", false, dir.resolve("spool"));
     }
@@ -121,7 +121,7 @@ class OrchestratorWhisperPipelineTest {
     void whisper_refines_the_text_after_the_decision_and_never_delays_it() throws Exception {
         when(whisper.post(anyString(), any())).thenAnswer(inv -> {
             Thread.sleep(300);                                  // Whisper медленнее решения
-            return new WhisperClient.Reply(200, whisperWords(5));
+            return new NemotronAsrClient.Reply(200, whisperWords(5));
         });
         long t0 = System.nanoTime();
         answerAndDecide(3);
@@ -141,19 +141,19 @@ class OrchestratorWhisperPipelineTest {
 
     @Test
     void whisper_failure_is_reported_to_analytics_as_a_refinement_error() throws Exception {
-        when(whisper.post(anyString(), any())).thenReturn(new WhisperClient.Reply(500, "boom"));
+        when(whisper.post(anyString(), any())).thenReturn(new NemotronAsrClient.Reply(500, "boom"));
         answerAndDecide(2);
         assertTrue(await(() -> first("refine_done") != null, 5000));
-        assertTrue(first("refine_done").path("error").asText().startsWith("Ошибка Whisper"), first("refine_done").toString());
+        assertTrue(first("refine_done").path("error").asText().startsWith("Ошибка Nemotron ASR"), first("refine_done").toString());
         assertNull(first("refined"));
     }
 
     @Test
     void whisper_without_speech_words_reports_that_nothing_was_confirmed() throws Exception {
-        when(whisper.post(anyString(), any())).thenReturn(new WhisperClient.Reply(200, "{\"words\":[]}"));
+        when(whisper.post(anyString(), any())).thenReturn(new NemotronAsrClient.Reply(200, "{\"words\":[]}"));
         answerAndDecide(2);
         assertTrue(await(() -> first("refine_done") != null, 5000));
-        assertEquals("Whisper не вернул подтверждённую речь кандидата.", first("refine_done").path("error").asText());
+        assertEquals("Nemotron ASR не вернул подтверждённую речь кандидата.", first("refine_done").path("error").asText());
     }
 
     @Test
@@ -161,7 +161,7 @@ class OrchestratorWhisperPipelineTest {
         var sentAudio = new CopyOnWriteArrayList<byte[]>();
         when(whisper.post(anyString(), any())).thenAnswer(invocation -> {
             sentAudio.add(((byte[]) invocation.getArgument(1)).clone());
-            return new WhisperClient.Reply(200, whisperWords(1));
+            return new NemotronAsrClient.Reply(200, whisperWords(1));
         });
         try (var channelStt = new MiniWsServer(); var channelAnalytics = new MiniWsServer()) {
             channelStt.onText = (connection, text) -> { if ("eof".equals(text)) connection.close(); };
@@ -221,7 +221,7 @@ class OrchestratorWhisperPipelineTest {
     void retracted_decision_cancels_the_whisper_result() throws Exception {
         when(whisper.post(anyString(), any())).thenAnswer(inv -> {
             Thread.sleep(500);
-            return new WhisperClient.Reply(200, whisperWords(3));
+            return new NemotronAsrClient.Reply(200, whisperWords(3));
         });
         answerAndDecide(2);
         assertTrue(await(() -> orchestrator.status().get("decision") != null, 3000));
@@ -239,7 +239,7 @@ class OrchestratorWhisperPipelineTest {
     @Test
     void refined_message_for_a_long_answer_fits_the_analytics_websocket_limit() throws Exception {
         // 150 слов ≈ 30–45 секунд речи — обычный развёрнутый ответ на вопрос для middle/senior.
-        when(whisper.post(anyString(), any())).thenReturn(new WhisperClient.Reply(200, whisperWords(150)));
+        when(whisper.post(anyString(), any())).thenReturn(new NemotronAsrClient.Reply(200, whisperWords(150)));
         answerAndDecide(40);
         assertTrue(await(() -> first("refined") != null, 8000), "refined не дошёл");
         int index = -1;

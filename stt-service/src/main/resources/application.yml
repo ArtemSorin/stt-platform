@@ -6,24 +6,9 @@ spring:
   application:
     name: stt-service
 
-vosk:
-  # Папка с распакованной моделью (внутри am/, conf/, graph/, ivector/ ...). Скачать: download-model.ps1 / .sh
-  # Для быстрого отклика можно взять vosk-model-small-ru-0.22 (~45 МБ)
-  model-path: ${VOSK_MODEL_PATH:./stt-service/models/vosk-model-ru-0.42}
-  sample-rate: 16000
-
-whisper:
-  # Адрес Python-сервера Whisper (whisper/whisper_server.py). Пусто — второй проход выключен.
-  url: ${WHISPER_URL:}
-  # true — stt-service сам запустит whisper_server.py и остановит его при выходе
-  autostart: ${WHISPER_AUTOSTART:false}
-  python: ${WHISPER_PYTHON:python}
-  script: ${WHISPER_SCRIPT:whisper/whisper_server.py}
-  model: ${WHISPER_MODEL:small}
-  device: ${WHISPER_DEVICE:cpu}
-  compute-type: ${WHISPER_COMPUTE_TYPE:int8}
-  cpu-threads: 2
-  startup-timeout-seconds: 600
+nemotron-asr:
+  url: ${NEMOTRON_ASR_URL:http://127.0.0.1:9000}
+  language: ${NEMOTRON_ASR_LANGUAGE:ru-RU}
 
 diarization:
   nemo-lib: ${NEMOTRON_LIB:${NEMOTRON_HOME:C:/Users/Public/NemotronTest}/runtime/bin/nemo_speech_asr_c.dll}
@@ -31,7 +16,8 @@ diarization:
   speaker-model: ${NEMOTRON_HOME:C:/Users/Public/NemotronTest}/speaker_embedding_model.onnx
   output-dir: ${DIARIZATION_OUTPUT:./runs/diarization}
   preset: v3-streaming
-  num-threads: 4
+  num-threads: ${DIARIZATION_CAM_THREADS:4}
+  nemotron-gpu: ${DIARIZATION_NEMOTRON_GPU:-1}
   queue-chunks: 320
   threshold: 0.60
   settle-seconds: 0.64

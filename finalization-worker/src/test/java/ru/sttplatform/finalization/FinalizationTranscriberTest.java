@@ -4,7 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import ru.sttplatform.common.json.Json;
 import ru.sttplatform.stt.transcript.ArchiveWave;
-import ru.sttplatform.stt.whisper.WhisperClient;
+import ru.sttplatform.stt.nemotron.NemotronAsrClient;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -30,11 +30,11 @@ class FinalizationTranscriberTest {
                 + "{\"sessionId\":\"" + id + "\",\"eventSequence\":1,\"audioSample\":16000,\"attemptId\":1,\"type\":\"decision\",\"questionId\":\"Q1\",\"answerId\":1}\n";
         Files.writeString(journal, prefix + "{\"sessionId\":\"" + id + "\",\"eventSequence\":2,\"audioSample\":16000,\"attemptId\":1,\"type\":\"journal_complete\"}\n");
         var input = Json.tree("{\"schemaVersion\":1,\"sessionId\":\"" + id + "\",\"sampleRate\":16000,\"samples\":16000,\"channels\":1,\"testMode\":true,\"words\":[],\"roles\":[]}");
-        var whisper = mock(WhisperClient.class);
-        when(whisper.post(anyString(), any(byte[].class))).thenReturn(new WhisperClient.Reply(200,
+        var whisper = mock(NemotronAsrClient.class);
+        when(whisper.post(anyString(), any(byte[].class))).thenReturn(new NemotronAsrClient.Reply(200,
                 "{\"words\":[{\"word\":\"ответ\",\"start\":0.1,\"end\":0.4}]}"));
         var result = new FinalizationTranscriber().transcribe(id, wave, journal, input, directory.resolve("output.pcm"), whisper);
-        assertEquals("whisper", result.source());
+        assertEquals("nemotron_batch", result.source());
         assertEquals("ответ", result.answers().get(0).get("text"));
         assertEquals(1, result.askedQuestions().size());
         assertEquals("Вопрос сессии", result.askedQuestions().get(0).text());
@@ -65,12 +65,12 @@ class FinalizationTranscriberTest {
                 + "\",\"sampleRate\":16000,\"samples\":" + samples
                 + ",\"channels\":2,\"testMode\":false,\"words\":[],"
                 + "\"roles\":[{\"start\":0,\"end\":16000,\"role\":\"Кандидат\",\"speaker\":\"candidate-1\"}]}");
-        var whisper = mock(WhisperClient.class);
+        var whisper = mock(NemotronAsrClient.class);
         List<byte[]> sent = new ArrayList<>();
         when(whisper.post(anyString(), any(byte[].class))).thenAnswer(call -> {
             sent.add(call.getArgument(1));
             String word = sent.size() == 1 ? "ответ" : "вопрос";
-            return new WhisperClient.Reply(200, "{\"words\":[{\"word\":\"" + word
+            return new NemotronAsrClient.Reply(200, "{\"words\":[{\"word\":\"" + word
                     + "\",\"start\":0.1,\"end\":0.4}]}");
         });
 
@@ -95,17 +95,17 @@ class FinalizationTranscriberTest {
         var input = Json.tree("{\"schemaVersion\":1,\"sessionId\":\"" + id
                 + "\",\"sampleRate\":16000,\"samples\":16000,\"channels\":1,\"testMode\":true,"
                 + "\"words\":[{\"model\":\"vosk\",\"source\":\"system\",\"start\":0.1,\"end\":0.4,\"word\":\"резерв\"}],\"roles\":[]}");
-        var whisper = mock(WhisperClient.class);
-        when(whisper.post(anyString(), any(byte[].class))).thenReturn(new WhisperClient.Reply(503, "недоступен"));
+        var whisper = mock(NemotronAsrClient.class);
+        when(whisper.post(anyString(), any(byte[].class))).thenReturn(new NemotronAsrClient.Reply(503, "недоступен"));
         var transcriber = new FinalizationTranscriber();
 
         assertThrows(java.io.IOException.class, () -> transcriber.transcribe(id, wave, journal, input,
                 directory.resolve("retry.pcm"), whisper));
         var fallback = transcriber.transcribe(id, wave, journal, input,
                 directory.resolve("fallback-output.pcm"), whisper, true);
-        assertEquals("vosk_fallback", fallback.source());
+        assertEquals("nemotron_stream_fallback", fallback.source());
         assertEquals("резерв", fallback.answers().get(0).get("text"));
-        assertTrue(fallback.words().stream().anyMatch(word -> String.valueOf(word.get("role")).contains("резерв Vosk")));
+        assertTrue(fallback.words().stream().anyMatch(word -> String.valueOf(word.get("role")).contains("резерв Nemotron")));
 
         var noReserve = input.deepCopy();
         ((com.fasterxml.jackson.databind.node.ObjectNode) noReserve).set("words", Json.MAPPER.createArrayNode());

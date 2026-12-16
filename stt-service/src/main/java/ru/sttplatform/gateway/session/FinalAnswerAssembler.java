@@ -70,7 +70,8 @@ public final class FinalAnswerAssembler {
                 }
                 long midpoint = word.start() + (word.end() - word.start()) / 2;
                 if (midpoint < interval.start() || midpoint >= interval.end()) continue;
-                if (!"Кандидат".equals(word.role()) && !"Кандидат (резерв Vosk)".equals(word.role())) continue;
+                if (!"Кандидат".equals(word.role()) && !"Кандидат (резерв Vosk)".equals(word.role())
+                        && !"Кандидат (резерв Nemotron)".equals(word.role())) continue;
                 if ("fallback".equals(word.roleStatus())
                         && !warnings.contains("Для части ответа использован резерв диаризации без подтверждения роли"))
                     warnings.add("Для части ответа использован резерв диаризации без подтверждения роли");

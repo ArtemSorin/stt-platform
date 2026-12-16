@@ -8,7 +8,7 @@ import ru.sttplatform.stt.transcript.InterviewAudioSpool;
 import ru.sttplatform.stt.transcript.FinalTranscriptBuilder;
 import ru.sttplatform.stt.transcript.TranscriptStore;
 import ru.sttplatform.gateway.config.GatewayProperties;
-import ru.sttplatform.stt.whisper.WhisperClient;
+import ru.sttplatform.stt.nemotron.NemotronAsrClient;
 
 import java.io.BufferedWriter;
 import java.io.StringWriter;
@@ -24,16 +24,16 @@ import java.util.concurrent.ConcurrentHashMap;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-class WhisperAcknowledgementTest {
+class AsrAcknowledgementTest {
     @TempDir Path directory;
 
     @Test void acknowledgementUsesCachedWordsAndRetractionRestoresVosk() throws Exception {
         Orchestrator orchestrator = mock(Orchestrator.class, CALLS_REAL_METHODS);
         var rows = new ArrayList<Map<String, Object>>();
         rows.add(new LinkedHashMap<>(Map.of("word", "прежний", "start", 1.0, "end", 1.5,
-                "role", "Кандидат", "source", "system", "model", "vosk", "status", "final", "word_id", "a")));
+                "role", "Кандидат", "source", "system", "model", "nemotron_stream", "status", "final", "word_id", "a")));
         rows.add(new LinkedHashMap<>(Map.of("word", "вопрос", "start", 1.0, "end", 1.5,
-                "role", "Интервьюер 1", "source", "microphone", "model", "vosk", "status", "final", "word_id", "b")));
+                "role", "Интервьюер 1", "source", "microphone", "model", "nemotron_stream", "status", "final", "word_id", "b")));
         set(orchestrator, "sessionId", "session");
         set(orchestrator, "directory", directory);
         set(orchestrator, "timelineLog", new BufferedWriter(new StringWriter()));
@@ -71,9 +71,9 @@ class WhisperAcknowledgementTest {
         Orchestrator orchestrator = mock(Orchestrator.class, CALLS_REAL_METHODS);
         var rows = new ArrayList<Map<String, Object>>();
         rows.add(new LinkedHashMap<>(Map.of("word", "начало", "start", 1.0, "end", 1.4,
-                "role", "Кандидат", "source", "system", "model", "vosk", "status", "final", "word_id", "a")));
+                "role", "Кандидат", "source", "system", "model", "nemotron_stream", "status", "final", "word_id", "a")));
         rows.add(new LinkedHashMap<>(Map.of("word", "конец", "start", 4.0, "end", 4.5,
-                "role", "Кандидат", "source", "system", "model", "vosk", "status", "final", "word_id", "b")));
+                "role", "Кандидат", "source", "system", "model", "nemotron_stream", "status", "final", "word_id", "b")));
         set(orchestrator, "sessionId", "session");
         set(orchestrator, "directory", directory);
         set(orchestrator, "timelineLog", new BufferedWriter(new StringWriter()));
@@ -97,11 +97,11 @@ class WhisperAcknowledgementTest {
 
     @Test void finalPassUsesBothChannelsAndExcludesLiveAndVoskWords() throws Exception {
         Orchestrator orchestrator = mock(Orchestrator.class, CALLS_REAL_METHODS);
-        WhisperClient client = mock(WhisperClient.class);
+        NemotronAsrClient client = mock(NemotronAsrClient.class);
         when(client.post(anyString(), any(byte[].class))).thenAnswer(call -> {
             byte[] pcm = call.getArgument(1);
             String text = pcm[0] == 1 ? "кандидат" : "интервьюер";
-            return new WhisperClient.Reply(200, "{\"words\":[{\"word\":\"" + text + "\",\"start\":0.1,\"end\":0.5}]}");
+            return new NemotronAsrClient.Reply(200, "{\"words\":[{\"word\":\"" + text + "\",\"start\":0.1,\"end\":0.5}]}");
         });
         try (var source = new InterviewAudioSpool(directory, "session", true)) {
             byte[] system = new byte[32_000], mic = new byte[32_000];
@@ -111,7 +111,7 @@ class WhisperAcknowledgementTest {
             set(orchestrator, "whisperClient", client);
             set(orchestrator, "timelineLog", new BufferedWriter(new StringWriter()));
             set(orchestrator, "finalWords", new ArrayList<>(List.of(new LinkedHashMap<>(Map.of(
-                    "word", "старое", "start", .1, "end", .5, "model", "vosk", "source", "system")))));
+                    "word", "старое", "start", .1, "end", .5, "model", "nemotron_stream", "source", "system")))));
             set(orchestrator, "finalDiarizationSpans", List.of(new FinalTranscriptBuilder.SpeakerSpan(0, 16_000, "Кандидат", "c")));
             set(orchestrator, "spans", new ArrayList<>(List.of(new Orchestrator.VoiceSpan(0, 16_000, "Интервьюер 9", "c", true))));
             ReflectionTestUtils.invokeMethod(orchestrator, "postprocessWhisper");
@@ -124,11 +124,11 @@ class WhisperAcknowledgementTest {
 
     @Test void finalPassUsesMarkedVoskOnlyForTheFailedChannel() throws Exception {
         Orchestrator orchestrator = mock(Orchestrator.class, CALLS_REAL_METHODS);
-        WhisperClient client = mock(WhisperClient.class);
+        NemotronAsrClient client = mock(NemotronAsrClient.class);
         when(client.post(anyString(), any(byte[].class))).thenAnswer(call -> {
             byte[] pcm = call.getArgument(1);
-            return pcm[0] == 1 ? new WhisperClient.Reply(503, "unavailable")
-                    : new WhisperClient.Reply(200, "{\"words\":[{\"word\":\"вопрос\",\"start\":0.1,\"end\":0.5}]}");
+            return pcm[0] == 1 ? new NemotronAsrClient.Reply(503, "unavailable")
+                    : new NemotronAsrClient.Reply(200, "{\"words\":[{\"word\":\"вопрос\",\"start\":0.1,\"end\":0.5}]}");
         });
         try (var source = new InterviewAudioSpool(directory, "session", true)) {
             byte[] system = new byte[32_000], mic = new byte[32_000];
@@ -138,28 +138,28 @@ class WhisperAcknowledgementTest {
             set(orchestrator, "whisperClient", client);
             set(orchestrator, "timelineLog", new BufferedWriter(new StringWriter()));
             set(orchestrator, "finalWords", new ArrayList<>(List.of(new LinkedHashMap<>(Map.of(
-                    "word", "резерв", "start", .1, "end", .5, "model", "vosk", "source", "system", "status", "replaced_by_whisper")))));
+                    "word", "резерв", "start", .1, "end", .5, "model", "nemotron_stream", "source", "system", "status", "replaced_by_whisper")))));
             set(orchestrator, "finalDiarizationSpans", List.of(new FinalTranscriptBuilder.SpeakerSpan(0, 16_000, "Кандидат", "c")));
             ReflectionTestUtils.invokeMethod(orchestrator, "postprocessWhisper");
             var result = orchestrator.finalTranscriptWords();
             assertEquals(2, result.size());
-            assertTrue(result.stream().anyMatch(row -> "вопрос".equals(row.get("word")) && "whisper".equals(row.get("model"))));
-            assertTrue(result.stream().anyMatch(row -> "резерв".equals(row.get("word")) && "Кандидат (резерв Vosk)".equals(row.get("role"))));
+            assertTrue(result.stream().anyMatch(row -> "вопрос".equals(row.get("word")) && "nemotron_batch".equals(row.get("model"))));
+            assertTrue(result.stream().anyMatch(row -> "резерв".equals(row.get("word")) && "Кандидат (резерв Nemotron)".equals(row.get("role"))));
             assertTrue(orchestrator.transcriptFallback());
             assertTrue(orchestrator.transcriptComplete());
             Path sessionDir = directory.resolve("output").resolve("session");
             var store = new TranscriptStore(new GatewayProperties(null, null, sessionDir.getParent().toString()));
             store.publish(sessionDir, "83394956-cbfb-4ce8-8f4c-a746a6ba2287", result);
             String markdown = java.nio.file.Files.readString(sessionDir.resolve("transcripts/transcript.md"));
-            assertTrue(markdown.contains("Кандидат (резерв Vosk): резерв"));
+            assertTrue(markdown.contains("Кандидат (резерв Nemotron): резерв"));
             assertTrue(markdown.contains("Интервьюер 1: вопрос"));
         }
     }
 
     @Test void marksUnrecognizedAudioWhenNeitherWhisperNorVoskHasWords() throws Exception {
         Orchestrator orchestrator = mock(Orchestrator.class, CALLS_REAL_METHODS);
-        WhisperClient client = mock(WhisperClient.class);
-        when(client.post(anyString(), any(byte[].class))).thenReturn(new WhisperClient.Reply(503, "unavailable"));
+        NemotronAsrClient client = mock(NemotronAsrClient.class);
+        when(client.post(anyString(), any(byte[].class))).thenReturn(new NemotronAsrClient.Reply(503, "unavailable"));
         try (var source = new InterviewAudioSpool(directory, "session", true)) {
             source.append(0, new byte[32_000], new byte[32_000]); source.seal(16_000);
             set(orchestrator, "audioSpool", source);

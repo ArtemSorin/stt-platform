@@ -1,10 +1,10 @@
-package ru.sttplatform.stt.whisper;
+package ru.sttplatform.stt.nemotron;
 
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import ru.sttplatform.stt.config.WhisperProperties;
+import ru.sttplatform.stt.config.NemotronAsrProperties;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** HTTP-клиент Whisper против настоящего локального сервера: адреса, коды ответов, доступность, большие записи. */
-class WhisperClientHttpTest {
+class NemotronAsrClientHttpTest {
     HttpServer server;
     final AtomicReference<byte[]> lastBody = new AtomicReference<>();
     final AtomicReference<String> lastType = new AtomicReference<>();
@@ -40,8 +40,8 @@ class WhisperClientHttpTest {
 
     @AfterEach void stop() { server.stop(0); }
 
-    private WhisperClient client(String url) {
-        return new WhisperClient(new WhisperProperties(url, false, null, null, null, null, null, null, null));
+    private NemotronAsrClient client(String url) {
+        return new NemotronAsrClient(new NemotronAsrProperties(url));
     }
 
     private String base() { return "http://127.0.0.1:" + server.getAddress().getPort(); }
@@ -57,7 +57,7 @@ class WhisperClientHttpTest {
     void reachability_follows_the_server_status() {
         assertTrue(client(base()).reachable());
         rootStatus = 404;
-        assertTrue(client(base()).reachable(), "4xx — сервер жив");
+        assertFalse(client(base()).reachable(), "404 does not establish readiness");
         rootStatus = 503;
         assertFalse(client(base()).reachable(), "5xx — не готов");
         assertFalse(client("").reachable(), "не настроен — недоступен");
@@ -79,12 +79,12 @@ class WhisperClientHttpTest {
     void post_sends_raw_pcm_and_returns_status_and_body() throws Exception {
         byte[] pcm = new byte[64_000];
         pcm[0] = 7;
-        WhisperClient.Reply ok = client(base()).post("/transcribe-json", pcm);
+        NemotronAsrClient.Reply ok = client(base()).post("/transcribe-json", pcm);
         assertEquals(200, ok.status());
         assertEquals("{\"path\":\"/transcribe-json\"}", ok.body());
         assertEquals("application/octet-stream", lastType.get());
         assertArrayEquals(pcm, lastBody.get());
-        WhisperClient.Reply failed = client(base()).post("/fail", new byte[2]);
+        NemotronAsrClient.Reply failed = client(base()).post("/fail", new byte[2]);
         assertEquals(500, failed.status());
     }
 }

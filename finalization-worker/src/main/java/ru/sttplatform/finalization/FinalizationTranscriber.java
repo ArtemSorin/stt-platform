@@ -7,8 +7,8 @@ import ru.sttplatform.gateway.session.InterviewJournalReplay;
 import ru.sttplatform.stt.transcript.ArchiveWave;
 import ru.sttplatform.stt.transcript.FinalTranscriptBuilder;
 import ru.sttplatform.stt.transcript.InterviewAudioSpool;
-import ru.sttplatform.stt.transcript.PostInterviewWhisper;
-import ru.sttplatform.stt.whisper.WhisperClient;
+import ru.sttplatform.stt.transcript.PostInterviewAsr;
+import ru.sttplatform.stt.nemotron.NemotronAsrClient;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -38,7 +38,7 @@ public final class FinalizationTranscriber {
      * @throws IOException при некорректных входах или недоступности распознавания
      * @throws InterruptedException если обработка прервана */
     public Result transcribe(String id, Path wave, Path journal, JsonNode input, Path pcm,
-                             WhisperClient whisper) throws IOException, InterruptedException {
+                             NemotronAsrClient whisper) throws IOException, InterruptedException {
         return transcribe(id, wave, journal, input, pcm, whisper, false);
     }
 
@@ -54,7 +54,7 @@ public final class FinalizationTranscriber {
      * @throws IOException при некорректных входах или недоступности распознавания
      * @throws InterruptedException если обработка прервана */
     public Result transcribe(String id, Path wave, Path journal, JsonNode input, Path pcm,
-                             WhisperClient whisper, boolean allowVoskOnlyFallback)
+                             NemotronAsrClient whisper, boolean allowVoskOnlyFallback)
             throws IOException, InterruptedException {
         int channels = input.path("channels").asInt();
         long samples = input.path("samples").asLong(-1);
@@ -66,35 +66,35 @@ public final class FinalizationTranscriber {
         ArchiveWave.extract(wave, pcm, channels, samples);
         try (var audio = InterviewAudioSpool.openExisting(pcm, channels == 2, samples)) {
             List<FinalTranscriptBuilder.SpeakerSpan> roles = new ArrayList<>();
-            List<PostInterviewWhisper.SpeechEvidence> evidence = new ArrayList<>();
+            List<PostInterviewAsr.SpeechEvidence> evidence = new ArrayList<>();
             for (JsonNode row : input.path("roles")) {
                 var role = Json.MAPPER.treeToValue(row, FinalTranscriptBuilder.SpeakerSpan.class);
                 if (role.start() < 0 || role.end() <= role.start() || role.end() > samples)
                     throw new IOException("Некорректные границы диаризации");
                 roles.add(role);
-                evidence.add(new PostInterviewWhisper.SpeechEvidence(0, role.start(), role.end()));
+                evidence.add(new PostInterviewAsr.SpeechEvidence(0, role.start(), role.end()));
             }
             for (JsonNode row : input.path("words")) {
-                if (!"vosk".equals(row.path("model").asText())) continue;
+                if (!isStream(row.path("model").asText())) continue;
                 long first = Math.round(row.path("start").asDouble(-1) * RATE);
                 long last = Math.round(row.path("end").asDouble(-1) * RATE);
                 int channel = "microphone".equals(row.path("source").asText()) ? 1 : 0;
                 if (first < 0 || last < first || last > samples || channel >= channels)
                     throw new IOException("Некорректные границы слов Vosk");
-                if (last > first) evidence.add(new PostInterviewWhisper.SpeechEvidence(channel, first, last,
+                if (last > first) evidence.add(new PostInterviewAsr.SpeechEvidence(channel, first, last,
                         Math.max(1, Math.min(RATE / 5L, (last - first) / 2))));
             }
-            var result = new PostInterviewWhisper(audio).transcribe(evidence, whisper, (done, total) -> {});
+            var result = new PostInterviewAsr(audio).transcribe(evidence, whisper, (done, total) -> {});
             if (result.words().isEmpty() && !result.gaps().isEmpty() && !allowVoskOnlyFallback)
-                throw new IOException("Whisper не обработал запись; требуется повтор");
+                throw new IOException("Nemotron ASR не обработал запись; требуется повтор");
             var builder = new FinalTranscriptBuilder();
             List<Map<String, Object>> rows = builder.build(audio, result.words(), roles, testMode);
             boolean fallbackComplete = true;
             boolean fallbackUsed = false;
             for (var gap : result.gaps()) {
-                List<PostInterviewWhisper.Word> reserve = new ArrayList<>();
+                List<PostInterviewAsr.Word> reserve = new ArrayList<>();
                 for (JsonNode row : input.path("words")) {
-                    if (!"vosk".equals(row.path("model").asText())) continue;
+                    if (!isStream(row.path("model").asText())) continue;
                     int channel = "microphone".equals(row.path("source").asText()) ? 1 : 0;
                     long first = Math.round(row.path("start").asDouble() * RATE);
                     long last = Math.round(row.path("end").asDouble() * RATE);
@@ -102,7 +102,7 @@ public final class FinalizationTranscriber {
                     boolean covered = result.words().stream().anyMatch(word -> word.channel() == channel
                             && midpoint >= word.start() && midpoint < word.end());
                     if (channel == gap.channel() && midpoint >= gap.start() && midpoint < gap.end() && !covered)
-                        reserve.add(new PostInterviewWhisper.Word(channel, row.path("word").asText(), first, last, -1, null));
+                        reserve.add(new PostInterviewAsr.Word(channel, row.path("word").asText(), first, last, -1, null));
                 }
                 if (reserve.isEmpty()) {
                     fallbackComplete = false;
@@ -114,16 +114,16 @@ public final class FinalizationTranscriber {
                 } else {
                     fallbackUsed = true;
                     for (var row : builder.build(audio, reserve, roles, testMode)) {
-                        row.put("role", row.get("role") + " (резерв Vosk)");
-                        row.put("model", "vosk");
+                        row.put("role", row.get("role") + " (резерв Nemotron)");
+                        row.put("model", "nemotron_stream");
                         rows.add(row);
                     }
                 }
             }
             if (allowVoskOnlyFallback && result.words().isEmpty() && (!fallbackUsed || !fallbackComplete))
-                throw new IOException("Whisper недоступен, а резервная транскрипция Vosk неполна");
-            String source = result.gaps().isEmpty() ? "whisper"
-                    : result.words().isEmpty() ? "vosk_fallback" : "mixed";
+                throw new IOException("Nemotron ASR недоступен, а резервная транскрипция Vosk неполна");
+            String source = result.gaps().isEmpty() ? "nemotron_batch"
+                    : result.words().isEmpty() ? "nemotron_stream_fallback" : "mixed";
             List<FinalAnswerAssembler.Word> words = new ArrayList<>();
             for (var row : rows) words.add(new FinalAnswerAssembler.Word(String.valueOf(row.get("word")),
                     Math.round(((Number) row.get("start")).doubleValue() * RATE),
@@ -135,11 +135,16 @@ public final class FinalizationTranscriber {
                 answers.add(Json.map("answerId", interval.answerId(), "questionId", interval.questionId(),
                         "followUpId", interval.followUpId(), "attemptId", interval.attemptId(), "text", answer.text(),
                         "skipped", interval.start() == interval.end() && answer.text().isBlank(),
-                        "source", "vosk_fallback".equals(source) ? "vosk" : source,
+                        "source", "nemotron_stream_fallback".equals(source) ? "nemotron_stream" : source,
                         "transcriptIncomplete", !answer.warnings().isEmpty()));
             }
             var asked = new InterviewJournalReplay().readAskedQuestions(journal, id, samples);
             return new Result(List.copyOf(answers), List.copyOf(rows), source, asked);
         }
+    }
+
+    private static boolean isStream(String model) {
+        // Old queued jobs are still readable; no legacy recognizer is invoked.
+        return "nemotron_stream".equals(model) || "vosk".equals(model);
     }
 }

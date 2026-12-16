@@ -1,4 +1,4 @@
-package ru.sttplatform.stt.whisper;
+package ru.sttplatform.stt.nemotron;
 
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -13,21 +13,21 @@ import java.io.IOException;
 import java.util.Map;
 
 /**
- * Публичный контракт Whisper для других микросервисов: тело запроса — сырой PCM 16 кГц / 16 бит / моно.
+ * Публичный контракт Nemotron ASR для других микросервисов: тело запроса — сырой PCM 16 кГц / 16 бит / моно.
  *
  * @version 1.0.0
  */
 @RestController
-@RequestMapping("/api/whisper")
-public class WhisperController {
-    private final WhisperClient whisper;
+@RequestMapping({"/api/nemotron-asr", "/api/whisper"})
+public class NemotronAsrController {
+    private final NemotronAsrClient whisper;
 
     /**
      * Создаёт контроллер.
      *
-     * @param whisper клиент Python-сервера
+     * @param whisper клиент ASR-сервера
      */
-    public WhisperController(WhisperClient whisper) {
+    public NemotronAsrController(NemotronAsrClient whisper) {
         this.whisper = whisper;
     }
 
@@ -65,12 +65,12 @@ public class WhisperController {
 
     private ResponseEntity<String> forward(String path, byte[] pcm, MediaType type) {
         if (!whisper.configured())
-            return ResponseEntity.status(503).contentType(MediaType.TEXT_PLAIN).body("Whisper не настроен (whisper.url пуст).");
+            return ResponseEntity.status(503).contentType(MediaType.TEXT_PLAIN).body("Nemotron ASR не настроен (nemotron-asr.url пуст).");
         try {
-            WhisperClient.Reply reply = whisper.post(path, pcm);
+            NemotronAsrClient.Reply reply = whisper.post(path, pcm);
             return ResponseEntity.status(reply.status()).contentType(type).body(reply.body());
         } catch (IOException e) {
-            return ResponseEntity.status(502).contentType(MediaType.TEXT_PLAIN).body("Whisper недоступен: " + e.getMessage());
+            return ResponseEntity.status(502).contentType(MediaType.TEXT_PLAIN).body("Nemotron ASR недоступен: " + e.getMessage());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return ResponseEntity.status(503).contentType(MediaType.TEXT_PLAIN).body("Запрос прерван.");

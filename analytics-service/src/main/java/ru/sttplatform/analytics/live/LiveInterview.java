@@ -132,6 +132,8 @@ public final class LiveInterview {
     private boolean finalReportRequested;
     private boolean finalizationPrepared;
     private boolean finalUsesVosk;
+    private boolean finalUsesNemotron;
+    private boolean finalUsesNemotronStream;
     private boolean finalUsesMixed;
     private volatile boolean finalScoringIncomplete;
     private boolean finalTranscriptIncomplete;
@@ -521,10 +523,13 @@ public final class LiveInterview {
         if (!deferredFinalReport || !finalizationPrepared || finalReportRequested)
             throw new IllegalStateException("Источник итогового текста сейчас не принимается");
         if (!"whisper".equals(source) && !"vosk".equals(source) && !"mixed".equals(source)
-                && !"vosk_fallback".equals(source))
+                && !"vosk_fallback".equals(source) && !"nemotron_stream_fallback".equals(source)
+                && !"nemotron_batch".equals(source) && !"nemotron_stream".equals(source))
             throw new IllegalArgumentException("Неизвестный источник итогового текста");
         if ("vosk".equals(source) || "vosk_fallback".equals(source)) finalUsesVosk = true;
         if ("mixed".equals(source)) finalUsesMixed = true;
+        if ("nemotron_batch".equals(source)) finalUsesNemotron = true;
+        if ("nemotron_stream".equals(source) || "nemotron_stream_fallback".equals(source)) finalUsesNemotronStream = true;
     }
 
     /** Закрывает live-этап и подтверждает, что аналитика готова принять итоговые ответы. */
@@ -570,15 +575,18 @@ public final class LiveInterview {
         InterviewSession.AttemptRef ref = answerRefs.get(id);
         if (!interview.matchesAnswer(ref, questionId, followUpId))
             throw new IllegalArgumentException("Ответ не соответствует заданному вопросу");
-        if (!"whisper".equals(source) && !"vosk".equals(source) && !"mixed".equals(source))
+        if (!"whisper".equals(source) && !"vosk".equals(source) && !"mixed".equals(source)
+                && !"nemotron_batch".equals(source) && !"nemotron_stream".equals(source))
             throw new IllegalArgumentException("Неизвестный источник ответа");
         if (text == null || text.length() > 12000) throw new IllegalArgumentException("Недопустимый размер ответа");
         if (!finalAnswerIds.add(id)) throw new IllegalArgumentException("Итоговый ответ уже получен");
         if ("vosk".equals(source)) finalUsesVosk = true;
         if ("mixed".equals(source)) finalUsesMixed = true;
+        if ("nemotron_batch".equals(source)) finalUsesNemotron = true;
+        if ("nemotron_stream".equals(source) || "nemotron_stream_fallback".equals(source)) finalUsesNemotronStream = true;
         finalTranscriptIncomplete |= transcriptIncomplete;
         interview.replaceFinalAnswer(ref, normalizer.normalize(text, false), normalizer.normalize(text, true),
-                !"vosk".equals(source), transcriptIncomplete);
+                !"vosk".equals(source) && !"nemotron_stream".equals(source), transcriptIncomplete);
     }
 
     /** Применяет позднюю расшифровку Whisper к тому же ответу, который уже оценён.
@@ -991,7 +999,7 @@ public final class LiveInterview {
             }
         }
         Map<String, String> reportSettings = new LinkedHashMap<>(settings);
-        if (deferredFinalReport) reportSettings.put("Источник итогового текста", finalUsesVosk ? "Vosk — резервная оценка" : finalUsesMixed ? "Основная транскрипция с резервными участками Vosk" : "Whisper");
+        if (deferredFinalReport) reportSettings.put("Источник итогового текста", finalUsesNemotronStream ? "Nemotron ASR: потоковый резерв" : finalUsesVosk ? "Резервная транскрипция из архива" : finalUsesMixed ? "Итоговая транскрипция с резервными участками" : finalUsesNemotron ? "Nemotron ASR: полный проход" : "Итоговая транскрипция");
         if (deferredFinalReport && finalScoringIncomplete)
             reportSettings.put("Состояние оценки FRIDA", "Неполная оценка; используются резервные правила");
         if (deferredFinalReport && finalReferencesMissing)
@@ -1002,7 +1010,7 @@ public final class LiveInterview {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("type", "report");
         if (deferredFinalReport) {
-            m.put("transcriptSource", finalUsesVosk ? "vosk_fallback" : finalUsesMixed ? "mixed" : "whisper");
+            m.put("transcriptSource", finalUsesNemotronStream ? "nemotron_stream_fallback" : finalUsesVosk ? "vosk_fallback" : finalUsesMixed ? "mixed" : finalUsesNemotron ? "nemotron_batch" : "whisper");
             m.put("scoringIncomplete", finalScoringIncomplete);
             m.put("transcriptIncomplete", finalTranscriptIncomplete);
             m.put("referencesMissing", finalReferencesMissing);

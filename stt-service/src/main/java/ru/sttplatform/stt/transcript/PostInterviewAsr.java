@@ -4,7 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import ru.sttplatform.common.json.Json;
-import ru.sttplatform.stt.whisper.WhisperClient;
+import ru.sttplatform.stt.nemotron.NemotronAsrClient;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -12,10 +12,11 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.function.BiConsumer;
 
-/** Распознаёт записанные каналы с VAD и повторяет непокрытые признаки речи без фильтра. */
-public final class PostInterviewWhisper {
-    private static final Logger log = LoggerFactory.getLogger(PostInterviewWhisper.class);
+/** Распознаёт полную запись по каналам и повторяет непокрытые участки речи с отдельным контекстом. */
+public final class PostInterviewAsr {
+    private static final Logger log = LoggerFactory.getLogger(PostInterviewAsr.class);
     private static final int RATE = 16_000;
+    static final long BLOCK_SAMPLES = 120L * RATE;
     private static final long MIN_RETRY = 12L * RATE;
     private static final long CONTEXT = RATE / 2L;
     private static final String TRANSCRIBE_PATH = "/transcribe-json";
@@ -23,17 +24,17 @@ public final class PostInterviewWhisper {
     private final InterviewAudioSpool audio;
 
     /** @param audio закрытая запись интервью */
-    public PostInterviewWhisper(InterviewAudioSpool audio) { this.audio = audio; }
+    public PostInterviewAsr(InterviewAudioSpool audio) { this.audio = audio; }
 
     /** Обрабатывает каналы с VAD и повторяет непокрытые признаки речи без фильтра.
-     * @param evidence признаки речи из Vosk и диаризации
-     * @param client локальный Whisper
+     * @param evidence признаки речи из потокового ASR и диаризации
+     * @param client локальный Nemotron ASR
      * @param progress число завершённых каналов и их общее число
      * @return слова, обработанные участки и нераспознанные интервалы
      * @throws IOException при ошибке чтения исходной записи
      * @throws InterruptedException если запрос прерван
      */
-    public Result transcribe(List<SpeechEvidence> evidence, WhisperClient client,
+    public Result transcribe(List<SpeechEvidence> evidence, NemotronAsrClient client,
                              BiConsumer<Integer, Integer> progress) throws IOException, InterruptedException {
         List<Word> words = new ArrayList<>();
         List<Chunk> chunks = new ArrayList<>();
@@ -41,11 +42,18 @@ public final class PostInterviewWhisper {
         progress.accept(0, audio.channels());
         for (int channel = 0; channel < audio.channels(); channel++) {
             if (audio.samples() > 0) {
-                process(channel, 0, audio.samples(), evidence, client, words, chunks, gaps, true);
+                // Read every sample, but bound the finalizer heap and preserve context across block seams.
+                for (long first = 0; first < audio.samples(); first += BLOCK_SAMPLES) {
+                    process(channel, first, Math.min(first + BLOCK_SAMPLES, audio.samples()),
+                            evidence, client, words, chunks, gaps, true);
+                }
                 for (Interval missing : uncoveredEvidence(channel, evidence, words)) {
-                    log.warn("Whisper VAD не покрыл признаки речи в канале {} на участке {}–{} с; повтор без VAD",
+                    log.warn("ASR не покрыл признаки речи в канале {} на участке {}–{} с; повтор отдельно",
                             channel, missing.start() / (double) RATE, missing.end() / (double) RATE);
-                    process(channel, missing.start(), missing.end(), evidence, client, words, chunks, gaps, false);
+                    for (long first = missing.start(); first < missing.end(); first += BLOCK_SAMPLES) {
+                        process(channel, first, Math.min(first + BLOCK_SAMPLES, missing.end()),
+                                evidence, client, words, chunks, gaps, false);
+                    }
                 }
                 addUnresolvedEvidenceGaps(channel, evidence, words, gaps);
             }
@@ -55,7 +63,7 @@ public final class PostInterviewWhisper {
         return new Result(List.copyOf(words), List.copyOf(chunks), coalesceGaps(gaps));
     }
 
-    private void process(int channel, long start, long end, List<SpeechEvidence> evidence, WhisperClient client,
+    private void process(int channel, long start, long end, List<SpeechEvidence> evidence, NemotronAsrClient client,
                          List<Word> words, List<Chunk> chunks, List<Gap> gaps, boolean vadFilter)
             throws IOException, InterruptedException {
         long readStart = Math.max(0, start - CONTEXT), readEnd = Math.min(audio.samples(), end + CONTEXT);
@@ -68,11 +76,11 @@ public final class PostInterviewWhisper {
         byte[] pcm = audio.read(channel, readStart, readEnd);
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
-                WhisperClient.Reply reply = client.post(vadFilter ? TRANSCRIBE_VAD_PATH : TRANSCRIBE_PATH, pcm);
-                if (reply.status() != 200) throw new IOException("Whisper ответил HTTP " + reply.status());
+                NemotronAsrClient.Reply reply = client.post(vadFilter ? TRANSCRIBE_VAD_PATH : TRANSCRIBE_PATH, pcm);
+                if (reply.status() != 200) throw new IOException("Nemotron ASR ответил HTTP " + reply.status());
                 found = parse(reply.body(), channel, index, readStart, readEnd, start, end);
                 if (found.isEmpty() && speech && !vadFilter)
-                    throw new IOException("Whisper не распознал участок с признаками речи");
+                    throw new IOException("Nemotron ASR не распознал участок с признаками речи");
                 failure = null;
                 break;
             } catch (IOException | IllegalArgumentException error) {
@@ -84,11 +92,11 @@ public final class PostInterviewWhisper {
         if (failure != null) {
             if (!disconnected && end - start > MIN_RETRY) {
                 long middle = start + (end - start) / 2;
-                log.warn("Whisper не обработал канал {} на участке {}–{} с; повтор по частям", channel, start / (double) RATE, end / (double) RATE);
+                log.warn("Nemotron ASR не обработал канал {} на участке {}–{} с; повтор по частям", channel, start / (double) RATE, end / (double) RATE);
                 process(channel, start, middle, evidence, client, words, chunks, gaps, vadFilter);
                 process(channel, middle, end, evidence, client, words, chunks, gaps, vadFilter);
             } else {
-                log.error("Whisper не обработал канал {} на участке {}–{} с; используется резерв", channel, start / (double) RATE, end / (double) RATE, failure);
+                log.error("Nemotron ASR не обработал канал {} на участке {}–{} с; используется резерв", channel, start / (double) RATE, end / (double) RATE, failure);
                 gaps.add(new Gap(channel, start, end));
                 chunks.add(new Chunk(channel, start, end, 0));
             }
@@ -184,16 +192,16 @@ public final class PostInterviewWhisper {
     private static List<Word> parse(String body, int channel, int chunk, long readStart, long readEnd,
                                     long coreStart, long coreEnd) throws IOException {
         JsonNode root = Json.tree(body);
-        if (root == null || !root.path("words").isArray()) throw new IOException("Whisper не вернул массив слов");
+        if (root == null || !root.path("words").isArray()) throw new IOException("Nemotron ASR не вернул массив слов");
         List<Word> result = new ArrayList<>();
         for (JsonNode word : root.path("words")) {
             String text = word.path("word").asText("").trim();
             if (text.isBlank() || !word.path("start").isNumber() || !word.path("end").isNumber())
-                throw new IOException("Некорректное слово Whisper");
+                throw new IOException("Некорректное слово Nemotron ASR");
             double start = readStart + word.path("start").asDouble() * RATE;
             double end = readStart + word.path("end").asDouble() * RATE;
             if (!Double.isFinite(start) || !Double.isFinite(end) || start < readStart - 1 || end > readEnd + 1 || end < start)
-                throw new IOException("Некорректное время слова Whisper");
+                throw new IOException("Некорректное время слова Nemotron ASR");
             double middle = (start + end) / 2;
             if (middle >= coreStart && middle < coreEnd)
                 result.add(new Word(channel, text, Math.round(start), Math.round(end), chunk,
@@ -224,7 +232,7 @@ public final class PostInterviewWhisper {
      * @param start абсолютное начало в сэмплах
      * @param end абсолютный конец в сэмплах
      * @param chunk номер части
-     * @param confidence оценка Whisper */
+     * @param confidence оценка Nemotron ASR */
     public record Word(int channel, String text, long start, long end, int chunk, Double confidence) {}
     /** @param channel номер канала
      * @param start начало участка

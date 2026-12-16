@@ -1,7 +1,7 @@
-package ru.sttplatform.stt.whisper;
+package ru.sttplatform.stt.nemotron;
 
 import org.springframework.stereotype.Component;
-import ru.sttplatform.stt.config.WhisperProperties;
+import ru.sttplatform.stt.config.NemotronAsrProperties;
 
 import java.io.IOException;
 import java.net.URI;
@@ -12,15 +12,15 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 
 /**
- * HTTP-клиент Python-сервера Whisper ({@code /transcribe}, {@code /transcribe-json},
+ * HTTP-клиент ASR-сервера Nemotron ASR ({@code /transcribe}, {@code /transcribe-json},
  * {@code /transcribe-json-vad}).
  *
  * @version 1.0.0
  */
 @Component
-public class WhisperClient {
+public class NemotronAsrClient {
     /**
-     * Ответ Whisper-сервера.
+     * Ответ Nemotron ASR-сервера.
      *
      * @param status HTTP-код
      * @param body тело ответа (UTF-8)
@@ -28,20 +28,20 @@ public class WhisperClient {
      */
     public record Reply(int status, String body) {}
 
-    private final WhisperProperties props;
+    private final NemotronAsrProperties props;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
 
     /**
      * Создаёт клиент.
      *
-     * @param props настройки Whisper
+     * @param props настройки Nemotron ASR
      */
-    public WhisperClient(WhisperProperties props) {
+    public NemotronAsrClient(NemotronAsrProperties props) {
         this.props = props;
     }
 
     /**
-     * Настроен ли Whisper.
+     * Настроен ли Nemotron ASR.
      *
      * @return {@code true}, если задан адрес
      */
@@ -50,7 +50,7 @@ public class WhisperClient {
     }
 
     /**
-     * Базовый адрес Python-сервера без завершающего слэша.
+     * Базовый адрес ASR-сервера без завершающего слэша.
      *
      * @return адрес
      */
@@ -59,16 +59,16 @@ public class WhisperClient {
     }
 
     /**
-     * Отвечает ли Python-сервер на {@code GET /}. Готовность модели этим не проверяется.
+     * Отвечает ли ASR-сервер на {@code GET /health}.
      *
      * @return {@code true}, если сервер принимает соединения
      */
     public boolean reachable() {
         if (!configured()) return false;
         try {
-            HttpResponse<Void> r = http.send(HttpRequest.newBuilder(URI.create(baseUrl() + "/"))
+            HttpResponse<Void> r = http.send(HttpRequest.newBuilder(URI.create(baseUrl() + "/health"))
                     .timeout(Duration.ofSeconds(2)).GET().build(), HttpResponse.BodyHandlers.discarding());
-            return r.statusCode() < 500;
+            return r.statusCode() >= 200 && r.statusCode() < 300;
         } catch (IOException e) {
             return false;
         } catch (InterruptedException e) {
@@ -78,7 +78,7 @@ public class WhisperClient {
     }
 
     /**
-     * Отправляет сырой PCM 16 кГц / 16 бит / моно на указанный путь Whisper-сервера.
+     * Отправляет сырой PCM 16 кГц / 16 бит / моно на указанный путь Nemotron ASR-сервера.
      *
      * @param path путь транскрипции, включая итоговый вариант с VAD
      * @param pcm байты PCM без WAV-заголовка

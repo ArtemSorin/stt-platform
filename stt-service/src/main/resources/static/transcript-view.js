@@ -10,9 +10,9 @@
       const value = await response.text();
       if (number === requestNumber) {
         el('transcript-full').textContent = (value || 'Речь не распознана.')
-          .replace(/\(резерв Vosk\)/gi, '(резервное распознавание)');
+          .replace(/\(резерв (?:Vosk|Nemotron)\)/gi, '(резервное распознавание)');
         actions.hidden = false;
-        el('transcript-result-state').textContent = value.includes('(резерв Vosk)') || value.includes('[Аудио этого участка не распознано]')
+        el('transcript-result-state').textContent = /\(резерв (?:Vosk|Nemotron)\)/i.test(value) || value.includes('[Аудио этого участка не распознано]')
           ? 'Транскрипция готова с резервом или нераспознанными участками. Проверьте отмеченные фрагменты.'
           : 'Транскрипция готова.';
       }

@@ -7,7 +7,7 @@ import ru.sttplatform.common.json.Json;
 import ru.sttplatform.common.archive.ArchiveQueue;
 import ru.sttplatform.gateway.session.Orchestrator;
 import ru.sttplatform.stt.integration.IntegrationProperties;
-import ru.sttplatform.stt.whisper.WhisperClient;
+import ru.sttplatform.stt.nemotron.NemotronAsrClient;
 import ru.sttplatform.testsupport.MiniWsServer;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -42,7 +42,7 @@ class DeferredFinalizationPipelineTest {
             };
             var archive = mock(ArchiveQueue.class);
             try (var orchestrator = new Orchestrator(dir.resolve("durable-handoff"), stt.httpUrl(), analytics.httpUrl(), id,
-                    true, new IntegrationProperties(null, null), mock(WhisperClient.class), false, "", true,
+                    true, new IntegrationProperties(null, null), mock(NemotronAsrClient.class), false, "", true,
                     dir.resolve("spool"), true)) {
                 orchestrator.setArchiveQueue(archive);
                 orchestrator.setBackgroundFinalization(true);
@@ -97,14 +97,14 @@ class DeferredFinalizationPipelineTest {
                         conn.sendText(Json.write(Json.map("type", "report", "sessionId", "s", "sequence", seq.getAndIncrement(), "attemptId", 1, "audioSample", 16000, "report", java.util.Map.of("total", 5))));
                 } catch (Exception e) { throw new RuntimeException(e); }
             };
-            WhisperClient whisper = mock(WhisperClient.class);
+            NemotronAsrClient whisper = mock(NemotronAsrClient.class);
             AtomicInteger whisperCalls = new AtomicInteger();
             when(whisper.post(anyString(), any())).thenAnswer(call -> {
                 int callIndex = whisperCalls.getAndIncrement();
-                if (overlap && callIndex < 2) return new WhisperClient.Reply(503, "error");
-                if (whisperFails && (!twoChannels || callIndex > 0)) return new WhisperClient.Reply(503, "error");
+                if (overlap && callIndex < 2) return new NemotronAsrClient.Reply(503, "error");
+                if (whisperFails && (!twoChannels || callIndex > 0)) return new NemotronAsrClient.Reply(503, "error");
                 String word = callIndex == 0 || overlap ? "финальный" : "интервьюер";
-                return new WhisperClient.Reply(200, "{\"words\":[{\"word\":\"" + word + "\",\"start\":0.1,\"end\":0.4}]}");
+                return new NemotronAsrClient.Reply(200, "{\"words\":[{\"word\":\"" + word + "\",\"start\":0.1,\"end\":0.4}]}");
             });
             try (var orchestrator = new Orchestrator(dir.resolve("out"), stt.httpUrl(), analytics.httpUrl(), "s", !whisperDisabled,
                     new IntegrationProperties(null, null), whisper, !twoChannels, "", twoChannels, dir.resolve("spool"), true)) {
@@ -139,11 +139,11 @@ class DeferredFinalizationPipelineTest {
                 assertTrue(finalIndex >= 0 && finalIndex < stopIndex);
                 if (voskGap) {
                     assertTrue(seen.get(finalIndex).path("text").asText().contains("резерв"));
-                    assertTrue(orchestrator.finalTranscriptWords().stream().anyMatch(w -> "vosk".equals(w.get("model")) && "резерв".equals(w.get("word"))));
+                    assertTrue(orchestrator.finalTranscriptWords().stream().anyMatch(w -> "nemotron_stream".equals(w.get("model")) && "резерв".equals(w.get("word"))));
                     if (overlap) assertFalse(seen.get(finalIndex).path("text").asText().contains("дубликат"));
                 } else assertEquals((whisperFails && !twoChannels) || captureLost || whisperDisabled ? "live" : "финальный", seen.get(finalIndex).path("text").asText());
                 assertEquals("Q1", seen.get(finalIndex).path("questionId").asText());
-                assertEquals((whisperFails && !twoChannels) || captureLost || whisperDisabled ? "vosk" : whisperFails || voskGap ? "mixed" : "whisper", seen.get(finalIndex).path("source").asText());
+                assertEquals((whisperFails && !twoChannels) || captureLost || whisperDisabled ? "nemotron_stream" : whisperFails || voskGap ? "mixed" : "nemotron_batch", seen.get(finalIndex).path("source").asText());
                 if ((whisperFails && !twoChannels) || captureLost || whisperDisabled) assertNotNull(orchestrator.transcriptError());
                 if (captureLost || whisperDisabled) {
                     try (var files = java.nio.file.Files.list(dir.resolve("spool"))) {

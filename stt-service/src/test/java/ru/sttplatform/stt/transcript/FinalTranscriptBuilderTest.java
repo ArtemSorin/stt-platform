@@ -12,8 +12,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class FinalTranscriptBuilderTest {
     @TempDir Path directory;
 
-    private PostInterviewWhisper.Word word(int channel, String text, double start, double end) {
-        return new PostInterviewWhisper.Word(channel, text, Math.round(start * 16_000), Math.round(end * 16_000), 0, .9);
+    private PostInterviewAsr.Word word(int channel, String text, double start, double end) {
+        return new PostInterviewAsr.Word(channel, text, Math.round(start * 16_000), Math.round(end * 16_000), 0, .9);
     }
 
     @Test void assignsStableRemoteInterviewersCandidateAndUnknownWithoutMixingChannels() throws Exception {
@@ -29,7 +29,7 @@ class FinalTranscriptBuilderTest {
                     word(1, "местный", 1.2, 1.5)), spans, false);
             assertEquals(List.of("Интервьюер 2", "Кандидат", "Интервьюер 3", "Интервьюер 2", "Не определено", "Интервьюер 1"),
                     result.stream().map(row -> row.get("role")).toList());
-            assertTrue(result.stream().allMatch(row -> "whisper".equals(row.get("model"))));
+            assertTrue(result.stream().allMatch(row -> "nemotron_batch".equals(row.get("model"))));
         }
     }
 
@@ -43,7 +43,7 @@ class FinalTranscriptBuilderTest {
         }
         try (var audio = new InterviewAudioSpool(directory, "session", true)) {
             audio.append(0, system, microphone); audio.seal(16_000);
-            List<PostInterviewWhisper.Word> words = new ArrayList<>();
+            List<PostInterviewAsr.Word> words = new ArrayList<>();
             for (int channel = 0; channel < 2; channel++) {
                 words.add(word(channel, "один", 0, .3));
                 words.add(word(channel, "два", .3, .6));
@@ -67,7 +67,7 @@ class FinalTranscriptBuilderTest {
         }
         try (var audio = new InterviewAudioSpool(directory, "overlap", true)) {
             audio.append(0, system, microphone); audio.seal(16_000);
-            List<PostInterviewWhisper.Word> words = new ArrayList<>();
+            List<PostInterviewAsr.Word> words = new ArrayList<>();
             for (int channel = 0; channel < 2; channel++) {
                 words.add(word(channel, "один", 0, .3));
                 words.add(word(channel, "два", .3, .6));

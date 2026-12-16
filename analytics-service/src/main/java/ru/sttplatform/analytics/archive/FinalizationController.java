@@ -122,7 +122,7 @@ public final class FinalizationController {
         var manifest = request.manifest();
         var artifacts = manifest.path("artifacts");
         if (!id.toString().equals(manifest.path("interviewId").asText())
-                || !java.util.Set.of("whisper", "mixed", "vosk", "vosk_fallback").contains(manifest.path("transcriptSource").asText())
+                || !java.util.Set.of("whisper", "mixed", "vosk", "vosk_fallback", "nemotron_batch", "nemotron_stream", "nemotron_stream_fallback").contains(manifest.path("transcriptSource").asText())
                 || !artifacts.isArray() || artifacts.isEmpty())
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Некорректный манифест результата");
         var kinds = new java.util.HashSet<String>();
