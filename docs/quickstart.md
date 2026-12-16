@@ -80,6 +80,8 @@ sh ./scripts/start-pilot.sh
 
 Скрипт использует архитектуру Docker Engine: `amd64` или `arm64`. На Linux с Radeon RX 9070 XT см. [профиль AMD и проверку лимита 4 GiB](nemotron-asr.md).
 
+Перед запуском можно выбрать `FINAL_TRANSCRIPTION_MODE=full` (по умолчанию) или `hybrid` в `.env`. [Что меняется при переключении](nemotron-asr.md#гибридная-финализация-по-желанию).
+
 ## После запуска
 
 Откройте http://127.0.0.1:8080/.
