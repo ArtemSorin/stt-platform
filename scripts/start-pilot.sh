@@ -36,7 +36,8 @@ case "${1:-}" in
         # Starting values for 22 physical cores; the server benchmark should tune them.
         NEMOTRON_ASR_THREADS="${NEMOTRON_ASR_THREADS:-8}"
         JUDGE_THREADS="${JUDGE_THREADS:-4}"
-        export NEMOTRON_ASR_THREADS JUDGE_THREADS
+        DIARIZATION_CAM_THREADS="${DIARIZATION_CAM_THREADS:-4}"
+        export NEMOTRON_ASR_THREADS JUDGE_THREADS DIARIZATION_CAM_THREADS
         ;;
     *) fail 'Usage: sh scripts/start-pilot.sh [--amd]' ;;
 esac

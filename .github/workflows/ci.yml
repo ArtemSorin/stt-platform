@@ -99,11 +99,12 @@ jobs:
           fi
       - name: Open native STT WebSocket and run ASR with a Russian speech fixture
         run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends espeak-ng ffmpeg
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends espeak-ng ffmpeg python3-venv
           espeak-ng -v ru -w /tmp/stt-ru.wav 'Добрый день. Проверяем распознавание русской речи.'
           ffmpeg -y -i /tmp/stt-ru.wav -f s16le -ac 1 -ar 16000 /tmp/stt-ru.pcm
-          python3 -m pip install --user websocket-client==1.9.0
-          python3 scripts/smoke-native-stt.py --audio /tmp/stt-ru.pcm
+          python3 -m venv /tmp/stt-smoke-venv
+          /tmp/stt-smoke-venv/bin/python -m pip install websocket-client==1.9.0
+          /tmp/stt-smoke-venv/bin/python scripts/smoke-native-stt.py --audio /tmp/stt-ru.pcm --pace
 
   compose-image-compatibility:
     strategy:
