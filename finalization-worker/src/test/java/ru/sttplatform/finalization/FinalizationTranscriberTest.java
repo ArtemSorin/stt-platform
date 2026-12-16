@@ -85,6 +85,57 @@ class FinalizationTranscriberTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void replaysPersistedHybridPolicyAgainstStereoWave(boolean validCoverage) throws Exception {
+        String id = java.util.UUID.randomUUID().toString();
+        int samples = 16000;
+        var stereo = ByteBuffer.allocate(samples * 4).order(ByteOrder.LITTLE_ENDIAN);
+        var system = ByteBuffer.allocate(samples * 2).order(ByteOrder.LITTLE_ENDIAN);
+        var mic = ByteBuffer.allocate(samples * 2).order(ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < samples; i++) {
+            short a = (short) (1000 + i % 100);
+            short b = (short) (-3000 - i % 100);
+            stereo.putShort(a).putShort(b);
+            system.putShort(a);
+            mic.putShort(b);
+        }
+        Path raw = directory.resolve("hybrid.pcm"), wave = directory.resolve("hybrid.wav");
+        Path journal = directory.resolve("hybrid.jsonl");
+        Files.write(raw, stereo.array());
+        ArchiveWave.write(raw, wave, 2, samples);
+        writeCompleteJournal(id, journal, samples);
+        var input = Json.tree("""
+                {"schemaVersion":1,"sessionId":"%s","channels":2,"sampleRate":16000,"samples":16000,
+                 "transcriptionMode":"hybrid","systemLiveCoverage":{"complete":%s,"acknowledgedSamples":%d},
+                 "words":[{"model":"nemotron_stream","source":"system","status":"final",
+                           "word":"поток","start":0.1,"end":0.4}],
+                 "roles":[{"start":0,"end":16000,"role":"Кандидат","speaker":"c"}]}
+                """.formatted(id, validCoverage, validCoverage ? samples : samples / 2));
+        Path saved = directory.resolve("hybrid-input.json");
+        Files.writeString(saved, input.toString());
+        var client = mock(NemotronAsrClient.class);
+        List<byte[]> sent = new ArrayList<>();
+        when(client.post(anyString(), any(byte[].class))).thenAnswer(call -> {
+            byte[] audio = call.getArgument(1);
+            sent.add(audio);
+            String word = java.util.Arrays.equals(audio, mic.array()) ? "вопрос" : "полный";
+            return new NemotronAsrClient.Reply(200,
+                    "{\"words\":[{\"word\":\"" + word + "\",\"start\":0.1,\"end\":0.4}]}");
+        });
+        var result = new FinalizationTranscriber().transcribe(id, wave, journal, Json.tree(Files.readString(saved)),
+                directory.resolve("hybrid-restored.pcm"), client);
+        assertEquals(validCoverage ? "nemotron_hybrid" : "nemotron_batch", result.source());
+        assertEquals(validCoverage ? "поток" : "полный", result.answers().get(0).get("text"));
+        assertEquals(validCoverage ? 1 : 2, sent.size());
+        if (!validCoverage) assertArrayEquals(system.array(), sent.get(0));
+        assertArrayEquals(mic.array(), sent.get(sent.size() - 1));
+        assertTrue(result.words().stream().anyMatch(row -> "microphone".equals(row.get("source"))
+                && "Интервьюер 1".equals(row.get("role"))));
+        assertTrue(result.words().stream().anyMatch(row -> "system".equals(row.get("source"))
+                && (validCoverage ? "nemotron_stream" : "nemotron_batch").equals(row.get("model"))));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"vosk", "nemotron_stream"})
     void preservesStreamProvenanceAfterRetriesAndRejectsMissingFallback(String engine) throws Exception {
         String id = java.util.UUID.randomUUID().toString();
