@@ -20,6 +20,8 @@ jobs:
         run: bash -n scripts/test-start-pilot.sh
       - name: Check first and repeated startup
         run: sh scripts/test-start-pilot.sh
+      - name: Check split-model preflight and private launch
+        run: sh scripts/test-start-split-models.sh
 
   finalization-worker-image:
     runs-on: ubuntu-latest
@@ -126,6 +128,12 @@ jobs:
       - name: Validate CPU and AMD Compose definitions
         run: |
           docker compose config --quiet
+          export NEMOTRON_GPU_NETBIRD_IP=100.90.10.15 NEMOTRON_DIAR_TOKEN=ci-test-models-token-0123456789abcdef
+          export NEMOTRON_AMD_RENDER_NODE=/dev/dri/renderD128 NEMOTRON_AMD_RENDER_GID=109
+          docker compose -f compose.yaml -f compose.remote-models.yaml config --format json > /tmp/stt-remote.json
+          docker compose -f compose.gpu-models.yaml config --format json > /tmp/stt-gpu.json
+          python3 -c 'import json; services=json.load(open("/tmp/stt-remote.json"))["services"]; assert "nemotron-asr" not in services; assert all(s["environment"]["NEMOTRON_ASR_URL"]=="http://100.90.10.15:9000" for s in (services["stt-service"],services["finalization-worker"]))'
+          python3 -c 'import json; services=json.load(open("/tmp/stt-gpu.json"))["services"]; assert set(services)=={"nemotron-asr","nemotron-diar"}; assert all(s["ports"][0]["host_ip"]=="100.90.10.15" for s in services.values())'
           NEMOTRON_AMD_RENDER_NODE=/dev/dri/renderD128 NEMOTRON_AMD_RENDER_GID=109 docker compose -f compose.yaml -f compose.amd.yaml config --quiet
           if sh scripts/check-amd-vram.sh 2>/dev/null; then
             echo "Unrestricted runner unexpectedly passed the strict AMD VRAM guard" >&2
@@ -147,6 +155,9 @@ jobs:
         run: |
           docker build --build-arg NEMO_DIAR_BACKEND=vulkan -f stt-service/Dockerfile -t stt-amd:ci .
           docker build --target amd -t stt-asr-amd:ci stt-service/nemotron-asr
+          docker build -f stt-service/nemotron-diar/Dockerfile -t stt-diar-amd:ci .
+          docker run --rm --entrypoint sh stt-diar-amd:ci -ec 'test -r /usr/share/vulkan/icd.d/radeon_icd.json'
+          docker run --rm --entrypoint python -w /app -v "$PWD/stt-service/nemotron-diar/test_server.py:/app/test_server.py:ro" stt-diar-amd:ci -m unittest -v test_server
           docker run --rm --entrypoint sh stt-amd:ci -ec 'test -r /usr/share/vulkan/icd.d/radeon_icd.json'
           docker run --rm --entrypoint sh stt-asr-amd:ci -ec 'test -r /usr/share/vulkan/icd.d/radeon_icd.json'
 

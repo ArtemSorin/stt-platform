@@ -1,0 +1,15 @@
+services:
+  stt-service:
+    environment:
+      NEMOTRON_ASR_URL: http://${NEMOTRON_GPU_NETBIRD_IP:?Use scripts/start-pilot.sh --remote-models}:9000
+      NEMOTRON_DIAR_URL: http://${NEMOTRON_GPU_NETBIRD_IP}:9002
+      NEMOTRON_DIAR_TOKEN: ${NEMOTRON_DIAR_TOKEN:?Set the shared diarization token}
+    depends_on:
+      nemotron-asr: !reset null
+  finalization-worker:
+    environment:
+      NEMOTRON_ASR_URL: http://${NEMOTRON_GPU_NETBIRD_IP}:9000
+    depends_on:
+      nemotron-asr: !reset null
+  nemotron-asr:
+    profiles: ["local-asr-disabled"]
