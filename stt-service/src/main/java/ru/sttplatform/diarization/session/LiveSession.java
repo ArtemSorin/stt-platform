@@ -4,6 +4,7 @@ import ru.sttplatform.common.audio.Pcm;
 import ru.sttplatform.common.json.Json;
 import ru.sttplatform.diarization.audio.AudioChunk;
 import ru.sttplatform.diarization.nemotron.NemotronStream;
+import ru.sttplatform.diarization.nemotron.DiarizationStream;
 import ru.sttplatform.diarization.roles.Embeddings;
 import ru.sttplatform.diarization.roles.OnlineRoles;
 
@@ -52,7 +53,7 @@ public final class LiveSession implements AutoCloseable {
     public record Update(String role, double audioSeconds, long settledSamples, List<Map<String, Object>> segments,
                   List<Map<String, Object>> activeSegments) {}
 
-    private final NemotronStream diarizer;
+    private final DiarizationStream diarizer;
     private final OnlineRoles roles;
     private final Path outputDir, logPath, segmentsPath, summaryPath;
     private final String source, mode, enrollmentSource, micName, preset;
@@ -88,7 +89,7 @@ public final class LiveSession implements AutoCloseable {
      * @param initial начальные метрики захвата аудио
      * @throws Exception если не удалось создать каталог, журнал или начальную сводку
      */
-    public LiveSession(NemotronStream diarizer, SpeakerEmbeddingExtractor extractor, float[] candidate,
+    public LiveSession(DiarizationStream diarizer, SpeakerEmbeddingExtractor extractor, float[] candidate,
                 double threshold, Path outputDir, String source, String mode, String enrollmentSource, String micName,
                 int inputRate, int inputChannels, double enrollmentSeconds, double chunkSeconds,
                 double settleSeconds, double startupSeconds, String preset, Capture initial) throws Exception {

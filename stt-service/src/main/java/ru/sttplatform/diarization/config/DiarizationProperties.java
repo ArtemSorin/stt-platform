@@ -21,9 +21,11 @@ import java.nio.file.Path;
 @ConfigurationProperties(prefix = "diarization")
 public record DiarizationProperties(String nemoLib, String nemoModel, String speakerModel, String outputDir,
                                     String preset, Integer numThreads, Integer queueChunks,
-                                    Double threshold, Double settleSeconds, Integer nemotronGpu) {
+                                    Double threshold, Double settleSeconds, Integer nemotronGpu, String remoteUrl, String remoteToken) {
     @org.springframework.boot.context.properties.bind.ConstructorBinding
     public DiarizationProperties {
+        remoteUrl = remoteUrl == null ? "" : remoteUrl.strip();
+        remoteToken = remoteToken == null ? "" : remoteToken.strip();
         if (preset == null || preset.isBlank()) preset = "v3-streaming";
         if (nemotronGpu == null) nemotronGpu = -1;
         if (nemotronGpu < -1) throw new IllegalArgumentException("diarization.nemotron-gpu must be -1 or a device index");
@@ -37,7 +39,7 @@ public record DiarizationProperties(String nemoLib, String nemoModel, String spe
 
     public DiarizationProperties(String nemoLib, String nemoModel, String speakerModel, String outputDir,
                                  String preset, Integer numThreads, Integer queueChunks, Double threshold, Double settleSeconds) {
-        this(nemoLib, nemoModel, speakerModel, outputDir, preset, numThreads, queueChunks, threshold, settleSeconds, -1);
+        this(nemoLib, nemoModel, speakerModel, outputDir, preset, numThreads, queueChunks, threshold, settleSeconds, -1, "", "");
     }
 
     /**

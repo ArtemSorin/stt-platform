@@ -11,6 +11,8 @@ nemotron-asr:
   language: ${NEMOTRON_ASR_LANGUAGE:ru-RU}
 
 diarization:
+  remote-url: ${NEMOTRON_DIAR_URL:}
+  remote-token: ${NEMOTRON_DIAR_TOKEN:}
   nemo-lib: ${NEMOTRON_LIB:${NEMOTRON_HOME:C:/Users/Public/NemotronTest}/runtime/bin/nemo_speech_asr_c.dll}
   nemo-model: ${NEMOTRON_HOME:C:/Users/Public/NemotronTest}/model.gguf
   speaker-model: ${NEMOTRON_HOME:C:/Users/Public/NemotronTest}/speaker_embedding_model.onnx

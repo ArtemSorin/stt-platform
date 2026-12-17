@@ -24,7 +24,7 @@ import java.util.List;
  *
  * @version 1.0.0
  */
-public final class NemotronStream implements AutoCloseable {
+public final class NemotronStream implements DiarizationStream {
     /**
      * Представление конфигурации C API; порядок полей должен совпадать с ABI.
      *
