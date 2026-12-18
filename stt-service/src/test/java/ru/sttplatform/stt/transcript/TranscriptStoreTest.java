@@ -55,6 +55,41 @@ class TranscriptStoreTest {
         assertEquals(plain, Files.readString(restored.find(id, "transcript.md")));
     }
 
+    private Map<String, Object> whisperWord(double start, String text) {
+        var row = new java.util.HashMap<>(word(start, start + .25, "Кандидат", text, "final"));
+        row.put("model", "whisper");
+        return row;
+    }
+
+    @Test void formatsOnlyUnpunctuatedRussianWhisperTurnsWithoutChangingWordsOrTimes() throws Exception {
+        var store = new TranscriptStore(new GatewayProperties(null, null, root.toString()));
+        String id = UUID.randomUUID().toString();
+        Path session = Files.createDirectory(root.resolve("whisper-style"));
+        var first = whisperWord(1, "это");
+        store.publish(session, id, List.of(first, whisperWord(1.4, "HTTP"),
+                whisperWord(4, "как, например?"), whisperWord(7, "да…"), whisperWord(10, "пауза —"),
+                whisperWord(13, "Java"), whisperWord(16, "слово,"),
+                whisperWord(19, "да"), word(19.4, 19.65, "Кандидат", "резерв", "final"),
+                whisperWord(22, "вопрос"), whisperWord(22.4, "?"),
+                whisperWord(25, "ещё;"), whisperWord(28, "пример (")));
+        String plain = Files.readString(store.find(id, "transcript.md"));
+        assertEquals("""
+                Кандидат: Это HTTP.
+                Кандидат: как, например?
+                Кандидат: да…
+                Кандидат: пауза —
+                Кандидат: Java
+                Кандидат: слово,
+                Кандидат: да резерв
+                Кандидат: вопрос?
+                Кандидат: ещё;
+                Кандидат: пример (
+                """, plain);
+        assertTrue(Files.readString(store.find(id, "transcript-timed.md"))
+                .contains("[00:00:01.000–00:00:01.650] Кандидат: Это HTTP."));
+        assertEquals("это", first.get("word"));
+    }
+
     @Test void invalidWordDoesNotPublishMarker() throws Exception {
         var store = new TranscriptStore(new GatewayProperties(null, null, root.toString()));
         String id = UUID.randomUUID().toString();

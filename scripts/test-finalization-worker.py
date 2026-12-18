@@ -44,6 +44,7 @@ class State:
         self.fail_registration_once = True
         self.lose_completion_ack_once = True
         self.score_answers = None
+        self.asked_questions = None
         self.score_source = None
         self.backend = "nemotron"
         self.restart_requeued = False
@@ -139,6 +140,7 @@ class AnalyticsHandler(JsonHandler):
             payload = json.loads(self.body())
             with self.state.lock:
                 self.state.score_answers = payload["answers"]
+                self.state.asked_questions = payload.get("askedQuestions")
                 self.state.score_source = payload["transcriptSource"]
             import base64
             self.json(200, {"xlsx": base64.b64encode(self.report).decode(),
@@ -223,17 +225,29 @@ class NemotronHandler(JsonHandler):
     entered: threading.Event
     release: threading.Event
     requests: int = 0
+    backend: str = "nemotron"
     request_lock = threading.Lock()
 
     def do_POST(self) -> None:
-        self.body()
+        pcm = self.body()
         with self.request_lock:
             type(self).requests += 1
             number = type(self).requests
         if number == 1:
             self.entered.set()
             self.release.wait(90)
-        self.json(200, {"words": [{"word": "контрольный", "start": 0.1, "end": 0.4}]})
+        words = [{"word": "контрольный", "start": 0.1, "end": 0.4}]
+        if self.backend == "whisper":
+            # The synthetic stereo WAV distinguishes the channels by sample sign.
+            if struct.unpack_from("<h", pcm)[0] < 0:
+                words = [{"word": "микрофон", "start": 0.1, "end": 0.4}]
+            else:
+                words = [{"word": "Да,", "start": 0.1, "end": 0.15},
+                         {"word": "контрольный", "start": 0.15, "end": 0.31},
+                         {"word": "ответ!", "start": 0.31, "end": 0.4}]
+                words.extend([{"word": "Уточнение?", "start": 0.55, "end": 0.83},
+                              {"word": "неясно", "start": 0.91, "end": 0.99}])
+        self.json(200, {"words": words})
 
 
 def free_port() -> int:
@@ -280,11 +294,15 @@ def fixture(state: State, s3, directory: str) -> None:
         audio_bytes = source.read()
     events = "\n".join([
         json.dumps({"sessionId": INTERVIEW_ID, "eventSequence": 0, "audioSample": 0,
-                    "attemptId": 1, "type": "ready", "questionId": "Q1"}),
+                    "attemptId": 1, "type": "ready", "questionId": "Q1",
+                    "questionText": "Что такое транзакция?", "questionSequence": 1}),
         json.dumps({"sessionId": INTERVIEW_ID, "eventSequence": 1, "audioSample": samples,
                     "attemptId": 1, "type": "decision", "questionId": "Q1", "answerId": 1}),
         json.dumps({"sessionId": INTERVIEW_ID, "eventSequence": 2, "audioSample": samples,
-                    "attemptId": 1, "type": "journal_complete"}),
+                    "attemptId": 2, "type": "ready", "questionId": "Q2",
+                    "questionText": "Что такое MVCC?", "questionSequence": 2}),
+        json.dumps({"sessionId": INTERVIEW_ID, "eventSequence": 3, "audioSample": samples,
+                    "attemptId": 2, "type": "journal_complete"}),
     ]) + "\n"
     replay = json.dumps({"schemaVersion": 1, "sessionId": INTERVIEW_ID, "sampleRate": 16_000,
                          "samples": samples, "channels": 2, "testMode": False, "words": [],
@@ -292,6 +310,8 @@ def fixture(state: State, s3, directory: str) -> None:
     if state.backend == "whisper":
         replay_data = json.loads(replay)
         replay_data.update({"finalBackend": "whisper", "transcriptionMode": "hybrid",
+                            "roles": [{"start": 0, "end": 8000, "role": "Кандидат", "speaker": "candidate-1"},
+                                      {"start": 8000, "end": 14400, "role": "Интервьюер", "speaker": "interviewer-2"}],
                             "systemLiveCoverage": {"complete": True, "acknowledgedSamples": samples},
                             "words": [{"model": "nemotron_stream", "source": "system", "status": "final",
                                        "word": "LIVE-MARKER-NOT-FOR-REPORT", "start": .1, "end": .4}]})
@@ -334,7 +354,7 @@ def main() -> None:
     analytics_type = type("TestAnalyticsHandler", (AnalyticsHandler,), {"state": state, "report": report})
     nemotron_entered, nemotron_release = threading.Event(), threading.Event()
     nemotron_type = type("TestNemotronHandler", (NemotronHandler,), {
-        "entered": nemotron_entered, "release": nemotron_release, "requests": 0})
+        "entered": nemotron_entered, "release": nemotron_release, "requests": 0, "backend": args.backend})
     analytics_server = http.server.ThreadingHTTPServer(("0.0.0.0", analytics_port), analytics_type)
     nemotron_server = http.server.ThreadingHTTPServer(("0.0.0.0", nemotron_port), nemotron_type)
     forbidden_type = type("TestForbiddenLegacyHandler", (ForbiddenLegacyHandler,), {"requests": 0})
@@ -412,7 +432,11 @@ def main() -> None:
                 assert set(state.registered) == {"report_xlsx", "report_json", "transcript_md", "transcript_timed_md", "transcripts_zip"}
                 assert state.register_counts == {"report_xlsx": 2, "report_json": 1, "transcript_md": 1,
                                                  "transcript_timed_md": 1, "transcripts_zip": 1}, state.register_counts
-                assert state.score_answers and state.score_answers[0]["text"] == "контрольный"
+                expected_answer = "Да, контрольный ответ!" if args.backend == "whisper" else "контрольный"
+                assert state.score_answers and state.score_answers[0]["text"] == expected_answer, state.score_answers
+                assert [q["text"] for q in state.asked_questions] == ["Что такое транзакция?", "Что такое MVCC?"]
+                if args.backend == "whisper":
+                    assert state.score_answers[0]["transcriptIncomplete"] is True
                 expected_source = "whisper" if args.backend == "whisper" else "nemotron_batch"
                 assert state.score_source == expected_source
                 assert state.result_manifest["transcriptSource"] == expected_source
@@ -435,6 +459,12 @@ def main() -> None:
             transcript = s3.get_object(Bucket=BUCKET, Key=f"interviews/{INTERVIEW_ID}/transcript_md")["Body"].read().decode()
             assert "контрольный" in transcript
             assert "LIVE-MARKER-NOT-FOR-REPORT" not in transcript
+            if args.backend == "whisper":
+                expected_roles = {"Кандидат: Да, контрольный ответ!", "Интервьюер 1: Микрофон.",
+                                  "Интервьюер 2: Уточнение?", "Не определено: Неясно."}
+                assert set(transcript.splitlines()) == expected_roles, transcript
+                timed = s3.get_object(Bucket=BUCKET, Key=f"interviews/{INTERVIEW_ID}/transcript_timed_md")["Body"].read().decode()
+                assert "00:00:00.550–00:00:00.830] Интервьюер 2: Уточнение?" in timed, timed
             print(f"OK: обработчик восстановился после остановки во время {args.backend} и отказа S3, "
                   "повторил публикацию тех же файлов, сверил потерянное подтверждение и очистил staging")
     finally:

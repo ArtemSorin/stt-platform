@@ -10,6 +10,7 @@ import stat
 import subprocess
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 import uuid
@@ -27,10 +28,38 @@ def _number(value):
     return isinstance(value, (float, int)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+def _lexical_key(text):
+    return "".join(char for char in unicodedata.normalize("NFKC", text).casefold() if char.isalnum())
+
+
+def _surface_words(text):
+    """Attach recognized standalone marks so the Java word join can preserve them."""
+    output = []
+    leading = ""
+    for group in text.split():
+        if _lexical_key(group):
+            output.append(leading + group)
+            leading = ""
+        elif all(char in "«“„([{" for char in group):
+            leading += group
+        elif output and not leading:
+            # Closing punctuation belongs to the previous lexical word.
+            # Keep spaces on both sides of a standalone dash or operator.
+            separator = "" if all(char in ".,!?;:…»”)]}" for char in group) else " "
+            output[-1] += separator + group
+        else:
+            leading += group + " "
+    if leading and output:
+        output[-1] += " " + leading.rstrip()
+    return output
+
+
 def group_words(payload, duration):
     """Pinned upstream puts BPE fragments (not words) in segments[].words."""
     output = []
     for segment in payload["segments"]:
+        segment_words = []
+        fragments = []
         text = ""
         times = []
         probabilities = []
@@ -43,12 +72,13 @@ def group_words(payload, duration):
                     row = {"word": word, "start": low, "end": high}
                     if probabilities:
                         row["confidence"] = min(probabilities)
-                    output.append(row)
+                    segment_words.append(row)
 
         for fragment in segment.get("words", ()):
             piece = fragment["word"]
             if re.fullmatch(r"<\|[^|]*\|>", piece):
                 continue
+            fragments.append(piece)
             start, end = fragment.get("start"), fragment.get("end")
             timing = ((max(0.0, start), min(duration, end))
                       if _number(start) and _number(end) and 0 <= start <= end and start <= duration
@@ -65,6 +95,19 @@ def group_words(payload, duration):
                 if _number(probability) and 0 <= probability <= 1:
                     probabilities.append(probability)
         finish()
+        # The pinned native JSON separates display text from timed BPE pieces.
+        # Overlay only surface differences, with an exact one-to-one lexical
+        # match. A real missing/reordered word must keep its own ASR evidence.
+        keys = [_lexical_key(row["word"]) for row in segment_words]
+        for candidate in (segment.get("text"), "".join(fragments)):
+            if not isinstance(candidate, str):
+                continue
+            surface = _surface_words(candidate)
+            if [_lexical_key(word) for word in surface] == keys:
+                for row, word in zip(segment_words, surface):
+                    row["word"] = word
+                break
+        output.extend(segment_words)
     if not output and any(char.isalnum() for char in payload.get("text", "")):
         raise ValueError("Whisper emitted text but supplied no usable word timestamps")
     return output

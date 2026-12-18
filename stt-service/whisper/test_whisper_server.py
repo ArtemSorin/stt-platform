@@ -28,6 +28,31 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual((.1, .4, .6), tuple(words[0][key] for key in ("start", "end", "confidence")))
         self.assertEqual((1, 1.2), (words[-1]["start"], words[-1]["end"]))
 
+    def test_retains_native_segment_surface_without_changing_word_times(self):
+        doc = {"segments": [{"text": "«Добрый день!» — Да.", "words": [
+            fragment(" доб", .1, .2), fragment("рый", .2, .4),
+            fragment(" день", .6, .9), fragment(" да", 1.2, 1.3)]}]}
+        words = group_words(doc, 2)
+        self.assertEqual("«Добрый день!» — Да.", " ".join(row["word"] for row in words))
+        self.assertEqual([(.1, .4), (.6, .9), (1.2, 1.3)],
+                         [(word["start"], word["end"]) for word in words])
+
+    def test_detached_native_marks_use_typographic_spacing(self):
+        doc = {"segments": [{"text": "Он сказал : « Да ! » — Готово .", "words": [
+            fragment(" он", .1, .2), fragment(" сказал", .2, .4),
+            fragment(" да", .6, .9), fragment(" готово", 1.2, 1.3)]}]}
+        words = group_words(doc, 2)
+        self.assertEqual("Он сказал: «Да!» — Готово.", " ".join(row["word"] for row in words))
+        self.assertEqual((.6, .9), (words[2]["start"], words[2]["end"]))
+
+    def test_preserves_detached_bpe_punctuation_but_not_lexical_mismatch(self):
+        doc = {"segments": [{"text": "Добрый вечер!", "words": [
+            fragment(" Добрый", .2, .4), fragment(" —", -.01, -.01),
+            fragment(" день", .5, .8), fragment("!", .8, .9)]}]}
+        words = group_words(doc, 2)
+        self.assertEqual("Добрый — день!", " ".join(row["word"] for row in words))
+        self.assertEqual([(.2, .4), (.5, .9)], [(word["start"], word["end"]) for word in words])
+
     def test_clips_native_padding_and_rejects_text_without_timestamps(self):
         doc = {"segments": [{"words": [fragment(" РґР°", .2, 1.2)]}]}
         self.assertEqual(group_words(doc, .9)[0]["end"], .9)
