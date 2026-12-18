@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Keep the two model endpoints private: the CPU host reaches them via SSH.
+# Keep the model endpoints private: the CPU host reaches them via SSH.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 unset COMPOSE_FILE COMPOSE_PROFILES COMPOSE_PATH_SEPARATOR DOCKER_DEFAULT_PLATFORM
@@ -26,8 +26,9 @@ dc() {
         docker --context default compose -p stt-gpu-lan -f compose.gpu-models.yaml -f compose.lan-gpu.yaml "$@"
 }
 dc config --quiet
-dc up -d --build --wait --wait-timeout 1200 nemotron-asr nemotron-diar
+dc up -d --build --wait --wait-timeout 2400 nemotron-asr nemotron-diar whisper-final
 curl --noproxy '*' -fsS --max-time 10 http://127.0.0.1:9000/health >/dev/null
 printf 'Authorization: Bearer %s\n' "$NEMOTRON_DIAR_TOKEN" |
     curl --noproxy '*' -fsS --max-time 10 -H @- http://127.0.0.1:9002/ready >/dev/null
-printf 'Both GPU models are ready.\n'
+curl --noproxy '*' -fsS --max-time 10 http://127.0.0.1:9004/health >/dev/null
+printf 'GPU models are ready: Nemotron ASR, Nemotron Diarization, Whisper final.\n'

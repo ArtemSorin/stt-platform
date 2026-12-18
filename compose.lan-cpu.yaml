@@ -1,7 +1,11 @@
 services:
   stt-service:
+    environment:
+      WHISPER_URL: http://${NEMOTRON_GPU_NETBIRD_IP}:9004
     networks: [default, model-link]
   finalization-worker:
+    environment:
+      WHISPER_URL: http://${NEMOTRON_GPU_NETBIRD_IP}:9004
     networks: [default, model-link]
 networks:
   model-link:

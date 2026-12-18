@@ -44,6 +44,8 @@ class State:
         self.fail_registration_once = True
         self.lose_completion_ack_once = True
         self.score_answers = None
+        self.score_source = None
+        self.backend = "nemotron"
         self.restart_requeued = False
         self.second_claimed = threading.Event()
         self.failure_reported = threading.Event()
@@ -137,10 +139,11 @@ class AnalyticsHandler(JsonHandler):
             payload = json.loads(self.body())
             with self.state.lock:
                 self.state.score_answers = payload["answers"]
+                self.state.score_source = payload["transcriptSource"]
             import base64
             self.json(200, {"xlsx": base64.b64encode(self.report).decode(),
                             "report": {"report": {"total": 8, "questions": []},
-                                       "transcriptSource": "nemotron-asr"}})
+                                       "transcriptSource": payload["transcriptSource"]}})
             return
         if self.path == f"/internal/finalization/{INTERVIEW_ID}/complete":
             payload = json.loads(self.body())
@@ -205,6 +208,15 @@ class AnalyticsHandler(JsonHandler):
             self.send(503 if lose_ack else 200)
             return
         self.json(404, {"error": "not_found"})
+
+
+class ForbiddenLegacyHandler(JsonHandler):
+    requests = 0
+
+    def do_POST(self) -> None:
+        self.body()
+        type(self).requests += 1
+        self.json(500, {"error": "Whisper job called legacy ASR"})
 
 
 class NemotronHandler(JsonHandler):
@@ -277,6 +289,13 @@ def fixture(state: State, s3, directory: str) -> None:
     replay = json.dumps({"schemaVersion": 1, "sessionId": INTERVIEW_ID, "sampleRate": 16_000,
                          "samples": samples, "channels": 2, "testMode": False, "words": [],
                          "roles": [{"start": 0, "end": samples, "role": "Кандидат", "speaker": "candidate-1"}]})
+    if state.backend == "whisper":
+        replay_data = json.loads(replay)
+        replay_data.update({"finalBackend": "whisper", "transcriptionMode": "hybrid",
+                            "systemLiveCoverage": {"complete": True, "acknowledgedSamples": samples},
+                            "words": [{"model": "nemotron_stream", "source": "system", "status": "final",
+                                       "word": "LIVE-MARKER-NOT-FOR-REPORT", "start": .1, "end": .4}]})
+        replay = json.dumps(replay_data)
     files = {"audio_wav": audio_bytes, "interview_events_jsonl": events.encode(),
              "replay_inputs_json": replay.encode()}
     state.input_manifest = {}
@@ -299,6 +318,8 @@ def wait_for(predicate, timeout: float, description: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Проверяет восстановление контейнера финализации и повтор публикации.")
     parser.add_argument("--image", default="finalization-worker:ci")
+    parser.add_argument("--backend", choices=("nemotron", "whisper"), default="nemotron")
+    parser.add_argument("--jar", help="Mount a fresh worker jar into /app/app.jar (optional)")
     args = parser.parse_args()
 
     suffix = uuid.uuid4().hex[:8]
@@ -308,6 +329,7 @@ def main() -> None:
     s3_port, analytics_port, nemotron_port = free_port(), free_port(), free_port()
     token = TOKEN
     state = State()
+    state.backend = args.backend
     report = xlsx_fixture()
     analytics_type = type("TestAnalyticsHandler", (AnalyticsHandler,), {"state": state, "report": report})
     nemotron_entered, nemotron_release = threading.Event(), threading.Event()
@@ -315,7 +337,11 @@ def main() -> None:
         "entered": nemotron_entered, "release": nemotron_release, "requests": 0})
     analytics_server = http.server.ThreadingHTTPServer(("0.0.0.0", analytics_port), analytics_type)
     nemotron_server = http.server.ThreadingHTTPServer(("0.0.0.0", nemotron_port), nemotron_type)
-    for server in (analytics_server, nemotron_server):
+    forbidden_type = type("TestForbiddenLegacyHandler", (ForbiddenLegacyHandler,), {"requests": 0})
+    forbidden_server = (http.server.ThreadingHTTPServer(("0.0.0.0", 0), forbidden_type)
+                        if args.backend == "whisper" else None)
+    servers = [analytics_server, nemotron_server] + ([forbidden_server] if forbidden_server else [])
+    for server in servers:
         threading.Thread(target=server.serve_forever, daemon=True).start()
 
     worker_started = False
@@ -345,7 +371,10 @@ def main() -> None:
                 "-e", "ARCHIVE_S3_ENDPOINT=http://finalization-s3:8333",
                 "-e", f"ARCHIVE_S3_BUCKET={BUCKET}", "-e", f"ARCHIVE_S3_ACCESS_KEY={ACCESS_KEY}",
                 "-e", f"ARCHIVE_S3_SECRET_KEY={SECRET_KEY}",
-                "-e", f"NEMOTRON_ASR_URL=http://host.docker.internal:{nemotron_port}", args.image,
+                "-e", f"NEMOTRON_ASR_URL=http://host.docker.internal:{forbidden_server.server_port if forbidden_server else nemotron_port}",
+                *(["-e", f"WHISPER_URL=http://host.docker.internal:{nemotron_port}"] if forbidden_server else []),
+                *(["--mount", f"type=bind,source={os.path.abspath(args.jar)},target=/app/app.jar,readonly"] if args.jar else []),
+                args.image,
             ], check=True, capture_output=True, text=True)
             worker_started = True
 
@@ -353,7 +382,7 @@ def main() -> None:
                 logs = subprocess.run(["docker", "logs", worker_name], capture_output=True, text=True).stdout
                 with state.lock:
                     observed = f"state={state.job_state}, попытка={state.attempt}, ошибок={state.failure_count}"
-                raise TimeoutError("Обработчик не дошёл до итогового Nemotron (" + observed + "). Логи:\n" + logs[-8000:])
+                raise TimeoutError(f"Обработчик не дошёл до итогового {args.backend} ({observed}). Логи:\n" + logs[-8000:])
             subprocess.run(["docker", "kill", worker_name], check=True, capture_output=True)
             state.requeue_after_worker_kill()
             subprocess.run(["docker", "start", worker_name], check=True, capture_output=True)
@@ -384,6 +413,11 @@ def main() -> None:
                 assert state.register_counts == {"report_xlsx": 2, "report_json": 1, "transcript_md": 1,
                                                  "transcript_timed_md": 1, "transcripts_zip": 1}, state.register_counts
                 assert state.score_answers and state.score_answers[0]["text"] == "контрольный"
+                expected_source = "whisper" if args.backend == "whisper" else "nemotron_batch"
+                assert state.score_source == expected_source
+                assert state.result_manifest["transcriptSource"] == expected_source
+                assert all(row["source"] == expected_source for row in state.score_answers)
+                assert forbidden_type.requests == 0
                 artifacts = list(state.result_manifest["artifacts"])
 
             for artifact in artifacts:
@@ -394,12 +428,14 @@ def main() -> None:
             xlsx = s3.get_object(Bucket=BUCKET, Key=f"interviews/{INTERVIEW_ID}/report_xlsx")["Body"].read()
             report = json.loads(s3.get_object(Bucket=BUCKET, Key=f"interviews/{INTERVIEW_ID}/report_json")["Body"].read())
             assert report["report"]["total"] == 8
+            assert report["transcriptSource"] == expected_source
             with zipfile.ZipFile(io.BytesIO(xlsx)) as workbook:
                 sheet = workbook.read("xl/worksheets/sheet1.xml").decode()
                 assert "контрольный" in sheet
             transcript = s3.get_object(Bucket=BUCKET, Key=f"interviews/{INTERVIEW_ID}/transcript_md")["Body"].read().decode()
             assert "контрольный" in transcript
-            print("OK: обработчик восстановился после остановки во время Nemotron и отказа S3, "
+            assert "LIVE-MARKER-NOT-FOR-REPORT" not in transcript
+            print(f"OK: обработчик восстановился после остановки во время {args.backend} и отказа S3, "
                   "повторил публикацию тех же файлов, сверил потерянное подтверждение и очистил staging")
     finally:
         nemotron_release.set()
@@ -408,8 +444,9 @@ def main() -> None:
         subprocess.run(["docker", "rm", "-f", s3_name], capture_output=True)
         if network_created:
             subprocess.run(["docker", "network", "rm", network_name], capture_output=True)
-        analytics_server.shutdown()
-        nemotron_server.shutdown()
+        for server in servers:
+            server.shutdown()
+            server.server_close()
 
 
 def _create_bucket(client) -> bool:
