@@ -170,10 +170,27 @@ public final class PostInterviewAsr {
 
     private static boolean covered(SpeechEvidence evidence, List<SpeechEvidence> all, List<Word> words) {
         long required = Math.max(1, evidence.minimumOverlap());
+        if (evidence.streamWord().isEmpty()) {
+            // Диаризация подтверждает речь интервалом, который может содержать несколько коротких слов.
+            var matching = words.stream().filter(word -> word.channel() == evidence.channel()
+                    && word.start() < evidence.end() && word.end() > evidence.start())
+                    .sorted(Comparator.comparingLong(Word::start)).toList();
+            long coveredUntil = evidence.start();
+            long coveredSamples = 0;
+            for (Word word : matching) {
+                long first = Math.max(coveredUntil, word.start());
+                long last = Math.min(evidence.end(), word.end());
+                if (last <= first) continue;
+                coveredSamples += last - first;
+                if (coveredSamples >= required) return true;
+                coveredUntil = last;
+            }
+            return false;
+        }
         for (Word word : words) {
             if (word.channel() != evidence.channel()) continue;
             if (overlap(word, evidence) >= required) return true;
-            if (evidence.streamWord().isEmpty() || Math.abs(word.start() - evidence.start()) > ALIGNMENT_TOLERANCE
+            if (Math.abs(word.start() - evidence.start()) > ALIGNMENT_TOLERANCE
                     || Math.abs(word.end() - evidence.end()) > ALIGNMENT_TOLERANCE
                     || !evidence.streamWord().equals(normalized(word.text()))) continue;
             // Live and batch sometimes put the same word in neighboring encoder frames.

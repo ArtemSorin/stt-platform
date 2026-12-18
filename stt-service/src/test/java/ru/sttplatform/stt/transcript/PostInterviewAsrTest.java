@@ -156,6 +156,34 @@ class PostInterviewAsrTest {
         }
     }
 
+    @Test void diarizationCoverageCombinesShortWordsButNeverDoubleCountsOverlaps() throws Exception {
+        NemotronAsrClient client = mock(NemotronAsrClient.class);
+        var evidence = new PostInterviewAsr.SpeechEvidence(0, 0, 8_000);
+        try (InterviewAudioSpool spool = new InterviewAudioSpool(directory, "union-diarization", false)) {
+            spool.append(0, new byte[32_000], null);
+            spool.seal(16_000);
+            var decoder = new PostInterviewAsr(spool);
+            when(client.post(eq("/transcribe-json-vad"), any(byte[].class))).thenReturn(
+                    new NemotronAsrClient.Reply(200, """
+                    {"words":[{"word":"a","start":0.1,"end":0.15},{"word":"b","start":0.15,"end":0.31},
+                              {"word":"c","start":0.31,"end":0.4}]}
+                    """));
+            var covered = decoder.transcribe(List.of(evidence), client, (done, total) -> {});
+            assertTrue(covered.gaps().isEmpty());
+            assertEquals(3, covered.words().size());
+            verify(client, never()).post(eq("/transcribe-json"), any(byte[].class));
+
+            when(client.post(eq("/transcribe-json-vad"), any(byte[].class))).thenReturn(
+                    new NemotronAsrClient.Reply(200, """
+                    {"words":[{"word":"a","start":0.1,"end":0.24},{"word":"b","start":0.15,"end":0.25}]}
+                    """));
+            when(client.post(eq("/transcribe-json"), any(byte[].class))).thenReturn(
+                    new NemotronAsrClient.Reply(200, "{\"words\":[]}"));
+            var missing = decoder.transcribe(List.of(evidence), client, (done, total) -> {});
+            assertEquals(List.of(new PostInterviewAsr.Gap(0, 0, 8_000)), missing.gaps());
+        }
+    }
+
     @Test void sameStreamWordInAdjacentEncoderFrameIsCoveredButMissingRepeatIsNot() throws Exception {
         NemotronAsrClient client = mock(NemotronAsrClient.class);
         when(client.post(eq("/transcribe-json-vad"), any(byte[].class))).thenReturn(
