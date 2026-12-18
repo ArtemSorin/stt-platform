@@ -8,6 +8,15 @@ const root = path.join(__dirname, '../../main/resources/static');
 const html = fs.readFileSync(path.join(root, 'integrated.html'), 'utf8');
 const pageIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]));
 
+test('voice controls stay in the candidate enrollment card, with unnumbered panels', () => {
+  const section = html.match(/<section[^>]*aria-label="[^"]+"[^>]*>[\s\S]*?id="enroll"[\s\S]*?<\/section>/)?.[0];
+  assert.ok(section, 'missing enrollment card');
+  for (const id of ['tts-enabled', 'voice', 'rate', 'tts-state']) {
+    assert.ok(section.includes(`id="${id}"`), `missing enrollment control #${id}`);
+  }
+  assert.doesNotMatch(html, /<h3>\s*0[1-9]\s*[·/]/u);
+});
+
 test('question waits out grace and browser TTS owns the handoff to answer mode', async () => {
   const nodes = new Map();
   const makeNode = () => ({textContent:'', disabled:false, hidden:false, value:'1', checked:true, children:[],
