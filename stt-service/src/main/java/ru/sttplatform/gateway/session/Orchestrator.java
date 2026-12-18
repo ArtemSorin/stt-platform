@@ -86,7 +86,7 @@ public final class Orchestrator implements AutoCloseable {
     private synchronized Map<String, Object> replayTranscriptInput() {
         return Json.map("schemaVersion", 1, "sessionId", sessionId, "channels", separateChannels ? 2 : 1,
                 "sampleRate", RATE, "samples", capturedSamples, "testMode", testMode,
-                "transcriptionMode", transcriptionMode, "finalBackend", usesFinalWhisper() ? "whisper" : "nemotron", "systemLiveCoverage", systemLiveCoverage.snapshot(capturedSamples),
+                "transcriptionMode", transcriptionMode, "systemLiveCoverage", systemLiveCoverage.snapshot(capturedSamples),
                 "words", finalWords.stream().map(LinkedHashMap::new).toList(),
                 "roles", finalDiarizationSpans, "voskAnswerText", new LinkedHashMap<>(voskAnswerText));
     }
@@ -386,7 +386,7 @@ public final class Orchestrator implements AutoCloseable {
         this.integrationProps = integrationProps;
         this.candidateDetector = integrationProps.newDetector();
         this.whisperClient = whisperClient;
-        liveWhisperExecutor = !usesFinalWhisper() && whisperEnabled && !deferredFinalReport ? new ThreadPoolExecutor(1, 1, 0L, TimeUnit.SECONDS,
+        liveWhisperExecutor = whisperEnabled && !deferredFinalReport ? new ThreadPoolExecutor(1, 1, 0L, TimeUnit.SECONDS,
                 new ArrayBlockingQueue<>(4), runnable -> {
                     Thread thread = new Thread(runnable, "whisper-live"); thread.setDaemon(true); return thread;
                 }) : null;
@@ -1482,7 +1482,7 @@ public final class Orchestrator implements AutoCloseable {
         event.put("source_service", "analytics");
         event.put("received_wall_s", Json.round((System.nanoTime() - startedNanos) / 1e9, 3));
         emit(event);
-        if ("decision".equals(type) && !deferredFinalReport && !usesFinalWhisper()) startWhisperRefinement(data.path("answerId").asInt());
+        if ("decision".equals(type) && !deferredFinalReport) startWhisperRefinement(data.path("answerId").asInt());
         if ("finalization_ready".equals(type)) finalizationReady.countDown();
         if ("report".equals(type)) {
             reportTranscriptSource = data.path("transcriptSource").asText(null);
@@ -1795,8 +1795,7 @@ public final class Orchestrator implements AutoCloseable {
                 }
             } else if (transcriptError == null) transcriptError = "Nemotron ASR выключен: полная транскрипция недоступна.";
             boolean fallback = fullTranscriptWords == null;
-            if (fallback && usesFinalWhisper()) throw new java.io.IOException("Whisper final transcription unavailable: " + transcriptError);
-            String finalSource = usesFinalWhisper() ? "whisper" : fallback ? "nemotron_stream" : transcriptFallback ? "mixed"
+            String finalSource = fallback ? "nemotron_stream" : transcriptFallback ? "mixed"
                     : transcriptHybrid ? "nemotron_hybrid" : "nemotron_batch";
             // Частично распознанная запись сохраняет слова обоих распознавателей.
             List<Map<String, Object>> rows = fallback ? finalWords : fullTranscriptWords;
@@ -1814,7 +1813,7 @@ public final class Orchestrator implements AutoCloseable {
             List<FinalAnswerAssembler.Answer> answers = new FinalAnswerAssembler().assemble(intervals, words, testMode);
             for (FinalAnswerAssembler.Answer answer : answers) {
                 var interval = answer.interval();
-                if (!answer.warnings().isEmpty())
+                if (answer.transcriptIncomplete())
                     logQuietly(Json.map("type", "final_answer_warning", "answer_id", interval.answerId(),
                             "question_id", interval.questionId(), "warnings", answer.warnings()));
                 String text = answer.text();
@@ -1839,25 +1838,9 @@ public final class Orchestrator implements AutoCloseable {
         }
     }
 
-    private boolean usesFinalWhisper() {
-        return whisperClient instanceof ru.sttplatform.stt.nemotron.WhisperFinalClient;
-    }
-
     private void postprocessWhisper() throws java.io.IOException, InterruptedException {
         try { transcriptTiming = new TranscriptTiming(directory, sessionId, separateChannels, testMode); }
         catch (Exception error) { log.warn("Не удалось подготовить замеры транскрипции: {}", error.toString()); }
-        if (usesFinalWhisper()) {
-            postprocessStarted = true;
-            var rows = ru.sttplatform.stt.transcript.WhisperFinalTranscript.decode(audioSpool, whisperClient,
-                    (done, total) -> {
-                        transcriptChunksDone = done;
-                        transcriptChunksTotal = total;
-                        try { if (transcriptTiming != null) transcriptTiming.progress(done); }
-                        catch (Exception error) { log.warn("Whisper final timing probe failed", error); }
-                    }, testMode, finalDiarizationSpans);
-            synchronized (this) { fullTranscriptWords = rows; }
-            return;
-        }
         List<PostInterviewAsr.SpeechEvidence> evidence = new ArrayList<>();
         List<FinalTranscriptBuilder.SpeakerSpan> roles = new ArrayList<>();
         synchronized (this) {

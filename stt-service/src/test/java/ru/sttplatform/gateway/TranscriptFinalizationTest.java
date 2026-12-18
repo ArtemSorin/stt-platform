@@ -146,8 +146,8 @@ class TranscriptFinalizationTest {
             assertNull(ReflectionTestUtils.getField(active, "transcriptError"));
             assertTrue(Files.exists(output.resolve("transcripts/transcripts.zip")));
             String transcript = Files.readString(output.resolve("transcripts/transcript.md"));
-            assertTrue(transcript.contains("Не определено: система"));
-            assertTrue(transcript.contains("Интервьюер 1: микрофон"));
+            assertTrue(transcript.contains("Не определено: Система."));
+            assertTrue(transcript.contains("Интервьюер 1: Микрофон."));
             assertFalse(Files.exists(audio.path()));
             if (!timingFileBlocked) {
                 var timings = Json.MAPPER.readTree(timingPath.toFile());

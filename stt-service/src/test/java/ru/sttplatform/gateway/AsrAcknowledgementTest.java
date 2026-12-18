@@ -152,7 +152,7 @@ class AsrAcknowledgementTest {
             store.publish(sessionDir, "83394956-cbfb-4ce8-8f4c-a746a6ba2287", result);
             String markdown = java.nio.file.Files.readString(sessionDir.resolve("transcripts/transcript.md"));
             assertTrue(markdown.contains("Кандидат (резерв Nemotron): резерв"));
-            assertTrue(markdown.contains("Интервьюер 1: вопрос"));
+            assertTrue(markdown.contains("Интервьюер 1: Вопрос."));
         }
     }
 

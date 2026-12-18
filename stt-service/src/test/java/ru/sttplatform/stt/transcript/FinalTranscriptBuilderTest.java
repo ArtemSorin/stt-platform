@@ -90,4 +90,22 @@ class FinalTranscriptBuilderTest {
             assertEquals("fallback", result.get(0).get("role_status"));
         }
     }
+    @Test void confirmed_same_speaker_conflicts_stay_unknown_but_microscopic_boundary_jitter_does_not() throws Exception {
+        try (var audio = new InterviewAudioSpool(directory, "role-conflicts", true)) {
+            audio.append(0, new byte[32_000], new byte[32_000]); audio.seal(16_000);
+            var spans = List.of(
+                    new FinalTranscriptBuilder.SpeakerSpan(1600, 4800, "Кандидат", "one"),
+                    new FinalTranscriptBuilder.SpeakerSpan(1600, 4800, "Интервьюер 2", "one"),
+                    new FinalTranscriptBuilder.SpeakerSpan(4800, 8000, null, null),
+                    new FinalTranscriptBuilder.SpeakerSpan(8000, 11_150, "Кандидат", "two"),
+                    new FinalTranscriptBuilder.SpeakerSpan(11_150, 12_800, "Интервьюер 2", "two"));
+            var result = new FinalTranscriptBuilder().build(audio, List.of(word(0, "conflict", .1, .3),
+                    word(0, "null", .3, .5), word(0, "boundary", .5, .7)), spans, false);
+            assertEquals("unknown", result.get(0).get("role_status"));
+            assertEquals("unknown", result.get(1).get("role_status"));
+            assertEquals("Кандидат", result.get(2).get("role"));
+            assertEquals("confirmed", result.get(2).get("role_status"));
+        }
+    }
+
 }

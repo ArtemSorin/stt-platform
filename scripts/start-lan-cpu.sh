@@ -24,10 +24,10 @@ gateway=$(docker_local network inspect -f '{{(index .IPAM.Config 0).Gateway}}' "
 test -n "$gateway"
 export NEMOTRON_GPU_NETBIRD_IP="$gateway"
 
-# Keep a working legacy ASR/diarization tunnel when adding the Whisper port.
+# Reuse existing verified ASR and diarization SSH forwards.
 # Every occupied port must belong to an SSH process connected to this GPU VM.
 forwards=()
-for port in 9000 9002 9004; do
+for port in 9000 9002; do
     listeners=$(sudo ss -Hltnp "( src $gateway and sport = :$port )")
     if [ -z "$listeners" ]; then
         forwards+=(-L "$gateway:$port:127.0.0.1:$port")
@@ -51,10 +51,8 @@ dc() {
     docker_local compose -p stt-cpu-lan -f compose.yaml -f compose.remote-models.yaml -f compose.lan-cpu.yaml "$@"
 }
 health="http://$gateway:9000/health"
-whisper_health="http://$gateway:9004/health"
 ready="http://$gateway:9002/ready"
 curl --noproxy '*' -fsS --max-time 10 "$health" >/dev/null
-curl --noproxy '*' -fsS --max-time 10 "$whisper_health" >/dev/null
 printf 'Authorization: Bearer %s\n' "$NEMOTRON_DIAR_TOKEN" |
     curl --noproxy '*' -fsS --max-time 10 -H @- "$ready" >/dev/null
 services=$(dc config --services)
@@ -64,8 +62,7 @@ if grep -Eq '^nemotron-(asr|diar)$' <<<"$services"; then
 fi
 dc up -d --build --wait --wait-timeout 1200 postgres object-store analytics frida stt-service finalization-worker
 dc exec -T stt-service curl -fsS --max-time 10 "$health" >/dev/null
-dc exec -T stt-service curl -fsS --max-time 10 "$whisper_health" >/dev/null
 printf 'Authorization: Bearer %s\n' "$NEMOTRON_DIAR_TOKEN" |
     dc exec -T stt-service curl -fsS --max-time 10 -H @- "$ready" >/dev/null
 curl -fsS --max-time 10 http://127.0.0.1:8080/api/status >/dev/null
-printf 'CPU stack ready: http://127.0.0.1:8080/ (FRIDA: %s threads, finalization: Whisper).\n' "$JUDGE_THREADS"
+printf 'CPU stack ready: http://127.0.0.1:8080/ (FRIDA: %s threads, finalization: Nemotron full).\n' "$JUDGE_THREADS"

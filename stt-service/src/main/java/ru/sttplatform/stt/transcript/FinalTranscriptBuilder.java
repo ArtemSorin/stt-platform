@@ -42,13 +42,12 @@ public final class FinalTranscriptBuilder {
      */
     public List<Map<String, Object>> build(InterviewAudioSpool source, List<PostInterviewAsr.Word> words,
                                            List<SpeakerSpan> spans, boolean testMode) throws IOException {
-        return build(source, words, spans, testMode, false);
-    }
-
-    // Whisper treats contradictory roles for one voice as separate evidence, not as the same span.
-    List<Map<String, Object>> build(InterviewAudioSpool source, List<PostInterviewAsr.Word> words,
-                                    List<SpeakerSpan> spans, boolean testMode, boolean strictRoles) throws IOException {
-        List<SpeakerSpan> ordered = spans.stream().sorted(Comparator.comparingLong(SpeakerSpan::start)).toList();
+        List<SpeakerSpan> ordered = spans.stream().filter(java.util.Objects::nonNull)
+                .filter(span -> span.start() >= 0 && span.end() > span.start())
+                .map(span -> new SpeakerSpan(span.start(), span.end(),
+                        span.role() == null || span.role().isBlank() ? "Не определено" : span.role(),
+                        span.speaker() == null || span.speaker().isBlank() ? "unknown" : span.speaker(), span.fallback()))
+                .sorted(Comparator.comparingLong(SpeakerSpan::start)).toList();
         long[] maxEnds = new long[ordered.size()];
         for (int i = 0; i < ordered.size(); i++)
             maxEnds[i] = Math.max(i == 0 ? 0 : maxEnds[i - 1], ordered.get(i).end());
@@ -78,8 +77,8 @@ public final class FinalTranscriptBuilder {
                 for (int index = low; index < ordered.size() && ordered.get(index).start() < word.end(); index++) {
                     SpeakerSpan span = ordered.get(index);
                     long overlap = Math.max(0, Math.min(word.end(), span.end()) - Math.max(word.start(), span.start()));
-                    String key = strictRoles ? span.speaker() + "\n" + (span.role().startsWith("Интервьюер")
-                            ? "Интервьюер" : span.role()) : span.speaker();
+                    String key = span.speaker() + "\n" + (span.role().startsWith("Интервьюер")
+                            ? "Интервьюер" : span.role());
                     if (overlap > overlaps.getOrDefault(key, 0L)) {
                         overlaps.put(key, overlap); perSpeaker.put(key, span);
                     }

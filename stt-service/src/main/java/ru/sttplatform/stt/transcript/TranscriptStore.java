@@ -29,7 +29,7 @@ public class TranscriptStore {
     }
 
     private record Word(double start, double end, String role, String text, String source, String speaker, String id,
-                        boolean whisper) {
+                        boolean formatTurn) {
         String key() { return source + "\u0000" + speaker + "\u0000" + role; }
     }
     private record Turn(double start, double end, String role, String text) {}
@@ -111,7 +111,7 @@ public class TranscriptStore {
             if (role.isBlank() || "null".equals(role)) role = "Не определено";
             words.add(new Word(s.doubleValue(), e.doubleValue(), role, text, String.valueOf(row.get("source")),
                     String.valueOf(row.getOrDefault("speaker_id", role)), String.valueOf(row.get("word_id")),
-                    "whisper".equals(row.get("model"))));
+                    "nemotron_batch".equals(row.get("model")) || "whisper".equals(row.get("model"))));
         }
         words.sort(Comparator.comparingDouble(Word::start).thenComparing(Word::source).thenComparing(Word::id));
         // Сначала собираем слова каждого канала и голоса: совпадение времени не разрывает чужую реплику.
@@ -134,7 +134,7 @@ public class TranscriptStore {
             StringBuilder text = new StringBuilder();
             double start = -1, end = -1;
             String role = null;
-            boolean whisperOnly = false;
+            boolean formatTurn = false;
             for (Word word : group) {
                 boolean interrupted = false;
                 if (start >= 0 && word.start() >= end) {
@@ -149,26 +149,26 @@ public class TranscriptStore {
                     }
                 }
                 if (start < 0 || interrupted || word.start() - end > 1.5) {
-                    if (start >= 0) turns.add(new Turn(start, end, role, displayTurn(text.toString(), whisperOnly)));
+                    if (start >= 0) turns.add(new Turn(start, end, role, displayTurn(text.toString(), formatTurn)));
                     start = word.start(); end = word.end(); role = word.role();
-                    whisperOnly = word.whisper();
+                    formatTurn = word.formatTurn();
                     text.setLength(0); text.append(word.text());
                 } else {
                     String separator = word.text().matches("^[.,!?;:%)»].*") ? "" : " ";
                     end = Math.max(end, word.end());
                     text.append(separator).append(word.text());
-                    whisperOnly &= word.whisper();
+                    formatTurn &= word.formatTurn();
                 }
             }
-            if (start >= 0) turns.add(new Turn(start, end, role, displayTurn(text.toString(), whisperOnly)));
+            if (start >= 0) turns.add(new Turn(start, end, role, displayTurn(text.toString(), formatTurn)));
         }
         turns.sort(Comparator.comparingDouble(Turn::start).thenComparingDouble(Turn::end).thenComparing(Turn::role));
         return turns;
     }
 
-    // Typography only for a plain Russian Whisper turn; keep decoder punctuation and identifiers verbatim.
-    private static String displayTurn(String text, boolean whisperOnly) {
-        if (!whisperOnly || text.isEmpty()
+    // Typography only for a plain Russian batch turn; keep decoder punctuation and identifiers verbatim.
+    private static String displayTurn(String text, boolean formatTurn) {
+        if (!formatTurn || text.isEmpty()
                 || !text.codePoints().allMatch(ch -> Character.isLetterOrDigit(ch) || Character.isWhitespace(ch))
                 || !Character.isLetterOrDigit(text.codePointBefore(text.length()))) return text;
         int wordEnd = text.indexOf(' ');

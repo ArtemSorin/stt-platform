@@ -45,4 +45,19 @@ class FinalAnswerAssemblerTest {
         assertTrue(answer.warnings().contains("Для части ответа использован резерв диаризации без подтверждения роли"));
     }
 
+    @Test void boundary_words_are_diagnostic_only_and_unknown_words_are_not_double_counted() {
+        var intervals = List.of(new FinalAnswerAssembler.Interval("Q1", null, 1, 1, 0, 100),
+                new FinalAnswerAssembler.Interval("Q2", null, 2, 2, 100, 200));
+        var words = List.of(new FinalAnswerAssembler.Word("candidate", 2, 20, "Кандидат", "system", "nemotron_batch"),
+                new FinalAnswerAssembler.Word("boundary", 85, 110, "Кандидат", "system", "nemotron_batch"),
+                new FinalAnswerAssembler.Word("unknown", 98, 124, "Не определено", "system", "nemotron_batch"),
+                new FinalAnswerAssembler.Word("interviewer", 139, 158, "Интервьюер 2", "system", "nemotron_batch"),
+                new FinalAnswerAssembler.Word("wrong-channel", 151, 165, "Кандидат", "microphone", "nemotron_batch"));
+        var result = new FinalAnswerAssembler().assemble(intervals, words, false);
+        assertEquals("candidate boundary", result.get(0).text());
+        assertFalse(result.get(0).warnings().isEmpty());
+        assertFalse(result.get(0).transcriptIncomplete());
+        assertTrue(result.get(1).transcriptIncomplete());
+        assertEquals("", result.get(1).text());
+    }
 }

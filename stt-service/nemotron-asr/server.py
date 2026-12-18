@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import signal
 import tempfile
+import unicodedata
 import urllib.request
 import wave
 
@@ -32,6 +33,59 @@ def wav_bytes(pcm):
     return output.getvalue()
 
 
+def _lexical_key(text):
+    return "".join(char for char in unicodedata.normalize("NFKC", text).casefold() if char.isalnum())
+
+
+def _surface_words(text):
+    """Preserve native punctuation without assigning times to punctuation-only tokens."""
+    words = []
+    leading = ""
+    for chunk in text.split():
+        if _lexical_key(chunk):
+            words.append(leading + chunk)
+            leading = ""
+        elif all(char in "\u00ab\u201c\u201e([{" for char in chunk):
+            leading += chunk
+        elif words and not leading:
+            separator = "" if all(char in ".,!?;:\u2026\u00bb\u201d)]}" for char in chunk) else " "
+            words[-1] += separator + chunk
+        else:
+            leading += chunk + " "
+    if leading and words:
+        words[-1] += " " + leading.rstrip()
+    return words
+
+
+def _align_surface(text, words):
+    # The display string can join adjacent timed fragments (e.g. split
+    # syllables). Require the exact ordered lexical content and contiguous
+    # timing, without splitting any original time range or inventing words.
+    result = []
+    pos = 0
+    for rendered in _surface_words(text):
+        start = pos
+        key = _lexical_key(rendered)
+        joined = ""
+        while pos < len(words) and joined != key:
+            row = words[pos]
+            fragment = _lexical_key(row["word"])
+            if not fragment or not key.startswith(joined + fragment):
+                return words
+            if pos > start:
+                previous = words[pos - 1]
+                if (row["start"] < previous["start"] or row["end"] < previous["end"]
+                        or row["start"] - previous["end"] > 0.12):
+                    return words
+            joined += fragment
+            pos += 1
+        if start == pos or joined != key:
+            return words
+        result.append(dict(word=rendered, start=words[start]["start"], end=words[pos - 1]["end"],
+                           confidence=min(row["confidence"] for row in words[start:pos])))
+    return result if pos == len(words) else words
+
+
 def normalize(result):
     # Use the model's real word alignment; never spread words proportionally.
     if not isinstance(result["text"], str) or not isinstance(result["words"], list):
@@ -47,7 +101,7 @@ def normalize(result):
         words.append(dict(word=word, start=start, end=end, confidence=confidence))
     if result["text"].strip() and not words:
         raise ValueError("ASR returned text without required word timestamps")
-    return dict(text=result["text"], words=words)
+    return dict(text=result["text"], words=_align_surface(result["text"], words))
 
 
 def validated_model(path):
@@ -171,6 +225,7 @@ async def transcribe(request):
         form.add_field("file", wav_bytes(pcm), filename="channel.wav", content_type="audio/wav")
         form.add_field("response_format", "verbose_json")
         form.add_field("timestamp_granularities[]", "word")
+        form.add_field("automatic_punctuation", "true")
         form.add_field("language", os.environ.get("NEMOTRON_ASR_LANGUAGE", "ru-RU"))
         try:
             async with request.app[CLIENT].post(UPSTREAM + "/v1/audio/transcriptions", data=form) as reply:

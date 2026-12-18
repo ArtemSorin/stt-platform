@@ -40,7 +40,8 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
     async def transcription(self, request):
         body = await request.post()
         with wave.open(io.BytesIO(body["file"].file.read())) as wav:
-            self.forms.append((wav.getparams()[:3], wav.readframes(20), body["timestamp_granularities[]"]))
+            self.forms.append((wav.getparams()[:3], wav.readframes(20), body["timestamp_granularities[]"],
+                               body["automatic_punctuation"]))
         return web.json_response({"text": "Привет", "words": [
             {"word": "Привет", "start": 0.125, "end": 0.5, "confidence": 0.8, "speaker": 1},
         ]})
@@ -68,7 +69,7 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await result.json(), {"text": "Привет", "words": [
             {"word": "Привет", "start": 0.125, "end": 0.5, "confidence": 0.8},
         ]})
-        self.assertEqual(self.forms, [((1, 2, 16000), pcm, "word")])
+        self.assertEqual(self.forms, [((1, 2, 16000), pcm, "word", "true")])
         self.assertEqual(await (await self.client.post("/transcribe", data=pcm)).text(), "Привет")
 
     async def test_silence_and_incomplete_pcm(self):
@@ -104,6 +105,35 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ValueError, "must be cpu or vulkan"):
                 await app[server.NATIVE]
             await context.aclose()
+
+    def test_native_word_can_join_contiguous_timed_fragments_but_not_across_pause(self):
+        rows = [dict(word="лог", start=.1, end=.3, confidence=.9),
+                dict(word="ическое", start=.31, end=.6, confidence=.6),
+                dict(word="равенство", start=.61, end=.9, confidence=.8)]
+        text = "Логическое равенство."
+        joined = server.normalize({"text": text, "words": rows})["words"]
+        self.assertEqual(joined, [dict(word="Логическое", start=.1, end=.6, confidence=.6),
+                                  dict(word="равенство.", start=.61, end=.9, confidence=.8)])
+        rows[0]["end"] = .15
+        self.assertEqual(server.normalize({"text": text, "words": rows})["words"], rows)
+
+    def test_native_surface_preserves_word_times_and_technical_punctuation(self):
+        def row(word, start, end):
+            return dict(word=word, start=start, end=end, confidence=.8)
+        text = "\u041e\u043d \u0441\u043a\u0430\u0437\u0430\u043b : \u00ab Kafka ! \u00bb \u2014 PostgreSQL."
+        rows = [row(word, i * .2, (i + 1) * .2)
+                for i, word in enumerate(["\u043e\u043d", "\u0441\u043a\u0430\u0437\u0430\u043b", "kafka", "postgresql"])]
+        normalized = server.normalize({"text": text, "words": rows})
+        self.assertEqual(normalized["text"], text)
+        self.assertEqual("\u00abKafka!\u00bb \u2014", normalized["words"][2]["word"])
+        self.assertEqual("PostgreSQL.", normalized["words"][3]["word"])
+        self.assertEqual([(r["start"], r["end"], r["confidence"]) for r in rows],
+                         [(r["start"], r["end"], r["confidence"]) for r in normalized["words"]])
+
+    def test_native_surface_does_not_replace_mismatched_words(self):
+        row = dict(word="Kafka", start=.1, end=.5, confidence=.8)
+        for text in ("Redis.", "Kafka Redis."):
+            self.assertEqual(server.normalize({"text": text, "words": [row]})["words"], [row])
 
     def test_invalid_native_alignment_is_not_fabricated(self):
         for result in [

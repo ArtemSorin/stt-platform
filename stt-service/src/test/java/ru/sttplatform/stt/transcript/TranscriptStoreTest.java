@@ -55,23 +55,23 @@ class TranscriptStoreTest {
         assertEquals(plain, Files.readString(restored.find(id, "transcript.md")));
     }
 
-    private Map<String, Object> whisperWord(double start, String text) {
+    private Map<String, Object> batchWord(double start, String text) {
         var row = new java.util.HashMap<>(word(start, start + .25, "Кандидат", text, "final"));
-        row.put("model", "whisper");
+        row.put("model", "nemotron_batch");
         return row;
     }
 
-    @Test void formatsOnlyUnpunctuatedRussianWhisperTurnsWithoutChangingWordsOrTimes() throws Exception {
+    @Test void formatsOnlyUnpunctuatedRussianBatchTurnsWithoutChangingWordsOrTimes() throws Exception {
         var store = new TranscriptStore(new GatewayProperties(null, null, root.toString()));
         String id = UUID.randomUUID().toString();
-        Path session = Files.createDirectory(root.resolve("whisper-style"));
-        var first = whisperWord(1, "это");
-        store.publish(session, id, List.of(first, whisperWord(1.4, "HTTP"),
-                whisperWord(4, "как, например?"), whisperWord(7, "да…"), whisperWord(10, "пауза —"),
-                whisperWord(13, "Java"), whisperWord(16, "слово,"),
-                whisperWord(19, "да"), word(19.4, 19.65, "Кандидат", "резерв", "final"),
-                whisperWord(22, "вопрос"), whisperWord(22.4, "?"),
-                whisperWord(25, "ещё;"), whisperWord(28, "пример (")));
+        Path session = Files.createDirectory(root.resolve("nemotron-style"));
+        var first = batchWord(1, "это");
+        store.publish(session, id, List.of(first, batchWord(1.4, "HTTP"),
+                batchWord(4, "как, например?"), batchWord(7, "да…"), batchWord(10, "пауза —"),
+                batchWord(13, "Java"), batchWord(16, "слово,"),
+                batchWord(19, "да"), word(19.4, 19.65, "Кандидат", "резерв", "final"),
+                batchWord(22, "вопрос"), batchWord(22.4, "?"),
+                batchWord(25, "ещё;"), batchWord(28, "пример (")));
         String plain = Files.readString(store.find(id, "transcript.md"));
         assertEquals("""
                 Кандидат: Это HTTP.

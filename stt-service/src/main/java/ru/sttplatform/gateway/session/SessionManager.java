@@ -85,13 +85,6 @@ public class SessionManager {
      * @param whisper клиент локального Whisper helper
      * @param integrationProps настройки аудиопотока
      */
-    @org.springframework.beans.factory.annotation.Autowired
-    public SessionManager(SessionRegistry diarizationSessions, GatewayProperties props, NemotronAsrClient live,
-                          ru.sttplatform.stt.nemotron.WhisperFinalClient whisper,
-                          IntegrationProperties integrationProps) {
-        this(diarizationSessions, props, whisper.configured() ? whisper : live, integrationProps);
-    }
-
     public SessionManager(SessionRegistry diarizationSessions, GatewayProperties props, NemotronAsrClient whisper,
                           IntegrationProperties integrationProps) {
         this.diarizationSessions = diarizationSessions;

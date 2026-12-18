@@ -212,15 +212,6 @@ class AnalyticsHandler(JsonHandler):
         self.json(404, {"error": "not_found"})
 
 
-class ForbiddenLegacyHandler(JsonHandler):
-    requests = 0
-
-    def do_POST(self) -> None:
-        self.body()
-        type(self).requests += 1
-        self.json(500, {"error": "Whisper job called legacy ASR"})
-
-
 class NemotronHandler(JsonHandler):
     entered: threading.Event
     release: threading.Event
@@ -237,7 +228,7 @@ class NemotronHandler(JsonHandler):
             self.entered.set()
             self.release.wait(90)
         words = [{"word": "контрольный", "start": 0.1, "end": 0.4}]
-        if self.backend == "whisper":
+        if self.backend == "legacy-whisper":
             # The synthetic stereo WAV distinguishes the channels by sample sign.
             if struct.unpack_from("<h", pcm)[0] < 0:
                 words = [{"word": "микрофон", "start": 0.1, "end": 0.4}]
@@ -307,7 +298,7 @@ def fixture(state: State, s3, directory: str) -> None:
     replay = json.dumps({"schemaVersion": 1, "sessionId": INTERVIEW_ID, "sampleRate": 16_000,
                          "samples": samples, "channels": 2, "testMode": False, "words": [],
                          "roles": [{"start": 0, "end": samples, "role": "Кандидат", "speaker": "candidate-1"}]})
-    if state.backend == "whisper":
+    if state.backend == "legacy-whisper":
         replay_data = json.loads(replay)
         replay_data.update({"finalBackend": "whisper", "transcriptionMode": "hybrid",
                             "roles": [{"start": 0, "end": 8000, "role": "Кандидат", "speaker": "candidate-1"},
@@ -338,7 +329,7 @@ def wait_for(predicate, timeout: float, description: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Проверяет восстановление контейнера финализации и повтор публикации.")
     parser.add_argument("--image", default="finalization-worker:ci")
-    parser.add_argument("--backend", choices=("nemotron", "whisper"), default="nemotron")
+    parser.add_argument("--backend", choices=("nemotron", "legacy-whisper"), default="nemotron")
     parser.add_argument("--jar", help="Mount a fresh worker jar into /app/app.jar (optional)")
     args = parser.parse_args()
 
@@ -357,10 +348,7 @@ def main() -> None:
         "entered": nemotron_entered, "release": nemotron_release, "requests": 0, "backend": args.backend})
     analytics_server = http.server.ThreadingHTTPServer(("0.0.0.0", analytics_port), analytics_type)
     nemotron_server = http.server.ThreadingHTTPServer(("0.0.0.0", nemotron_port), nemotron_type)
-    forbidden_type = type("TestForbiddenLegacyHandler", (ForbiddenLegacyHandler,), {"requests": 0})
-    forbidden_server = (http.server.ThreadingHTTPServer(("0.0.0.0", 0), forbidden_type)
-                        if args.backend == "whisper" else None)
-    servers = [analytics_server, nemotron_server] + ([forbidden_server] if forbidden_server else [])
+    servers = [analytics_server, nemotron_server]
     for server in servers:
         threading.Thread(target=server.serve_forever, daemon=True).start()
 
@@ -391,8 +379,7 @@ def main() -> None:
                 "-e", "ARCHIVE_S3_ENDPOINT=http://finalization-s3:8333",
                 "-e", f"ARCHIVE_S3_BUCKET={BUCKET}", "-e", f"ARCHIVE_S3_ACCESS_KEY={ACCESS_KEY}",
                 "-e", f"ARCHIVE_S3_SECRET_KEY={SECRET_KEY}",
-                "-e", f"NEMOTRON_ASR_URL=http://host.docker.internal:{forbidden_server.server_port if forbidden_server else nemotron_port}",
-                *(["-e", f"WHISPER_URL=http://host.docker.internal:{nemotron_port}"] if forbidden_server else []),
+                "-e", f"NEMOTRON_ASR_URL=http://host.docker.internal:{nemotron_port}",
                 *(["--mount", f"type=bind,source={os.path.abspath(args.jar)},target=/app/app.jar,readonly"] if args.jar else []),
                 args.image,
             ], check=True, capture_output=True, text=True)
@@ -432,16 +419,15 @@ def main() -> None:
                 assert set(state.registered) == {"report_xlsx", "report_json", "transcript_md", "transcript_timed_md", "transcripts_zip"}
                 assert state.register_counts == {"report_xlsx": 2, "report_json": 1, "transcript_md": 1,
                                                  "transcript_timed_md": 1, "transcripts_zip": 1}, state.register_counts
-                expected_answer = "Да, контрольный ответ!" if args.backend == "whisper" else "контрольный"
+                expected_answer = "Да, контрольный ответ!" if args.backend == "legacy-whisper" else "контрольный"
                 assert state.score_answers and state.score_answers[0]["text"] == expected_answer, state.score_answers
                 assert [q["text"] for q in state.asked_questions] == ["Что такое транзакция?", "Что такое MVCC?"]
-                if args.backend == "whisper":
+                if args.backend == "legacy-whisper":
                     assert state.score_answers[0]["transcriptIncomplete"] is True
-                expected_source = "whisper" if args.backend == "whisper" else "nemotron_batch"
+                expected_source = "nemotron_batch"
                 assert state.score_source == expected_source
                 assert state.result_manifest["transcriptSource"] == expected_source
                 assert all(row["source"] == expected_source for row in state.score_answers)
-                assert forbidden_type.requests == 0
                 artifacts = list(state.result_manifest["artifacts"])
 
             for artifact in artifacts:
@@ -457,9 +443,9 @@ def main() -> None:
                 sheet = workbook.read("xl/worksheets/sheet1.xml").decode()
                 assert "контрольный" in sheet
             transcript = s3.get_object(Bucket=BUCKET, Key=f"interviews/{INTERVIEW_ID}/transcript_md")["Body"].read().decode()
-            assert "контрольный" in transcript
+            assert "контрольный" in transcript.casefold()
             assert "LIVE-MARKER-NOT-FOR-REPORT" not in transcript
-            if args.backend == "whisper":
+            if args.backend == "legacy-whisper":
                 expected_roles = {"Кандидат: Да, контрольный ответ!", "Интервьюер 1: Микрофон.",
                                   "Интервьюер 2: Уточнение?", "Не определено: Неясно."}
                 assert set(transcript.splitlines()) == expected_roles, transcript

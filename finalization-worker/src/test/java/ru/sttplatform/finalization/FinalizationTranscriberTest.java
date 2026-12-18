@@ -167,7 +167,7 @@ class FinalizationTranscriberTest {
     }
 
     @Test
-    void whisperJobUsesBothChannelsAndNeverFallsBackToLiveEvidence() throws Exception {
+    void legacyWhisperJobIsReDecodedOnBothChannelsByNemotron() throws Exception {
         String id = java.util.UUID.randomUUID().toString();
         Path raw = directory.resolve("whisper.pcm"), wave = directory.resolve("whisper.wav"), journal = directory.resolve("whisper.jsonl");
         var stereo = ByteBuffer.allocate(16_000 * 4).order(ByteOrder.LITTLE_ENDIAN);
@@ -188,7 +188,7 @@ class FinalizationTranscriberTest {
                           {"start":11200,"end":12800,"role":"Кандидат","speaker":"fallback","fallback":true},
                           {"start":12800,"end":16001,"role":"Кандидат","speaker":"out-of-bounds"}]}
                 """.formatted(id));
-        var whisper = mock(ru.sttplatform.stt.nemotron.WhisperFinalClient.class);
+        var whisper = mock(NemotronAsrClient.class);
         when(whisper.post(anyString(), any(byte[].class))).thenAnswer(call -> {
             byte[] audio = call.getArgument(1);
             int sample = ByteBuffer.wrap(audio).order(ByteOrder.LITTLE_ENDIAN).getShort();
@@ -205,9 +205,9 @@ class FinalizationTranscriberTest {
         var transcriber = new FinalizationTranscriber();
         var result = transcriber.transcribe(id, wave, journal, input,
                 directory.resolve("whisper-restored.pcm"), whisper);
-        assertEquals("whisper", result.source());
+        assertEquals("nemotron_batch", result.source());
         assertEquals("whisper-answer", result.answers().get(0).get("text"));
-        assertTrue(result.words().stream().allMatch(row -> "whisper".equals(row.get("model"))));
+        assertTrue(result.words().stream().allMatch(row -> "nemotron_batch".equals(row.get("model"))));
         assertEquals(6, result.words().size());
         var byWord = result.words().stream().collect(java.util.stream.Collectors.toMap(
                 row -> row.get("word").toString(), row -> row));
@@ -222,11 +222,24 @@ class FinalizationTranscriberTest {
         ((com.fasterxml.jackson.databind.node.ObjectNode) input).remove(java.util.List.of("roles", "words"));
         var missing = transcriber.transcribe(id, wave, journal, input, directory.resolve("whisper-missing.pcm"), whisper);
         assertTrue(missing.words().stream().filter(row -> "system".equals(row.get("source")))
-                .allMatch(row -> "channel_only".equals(row.get("role_status")) && "Не определено".equals(row.get("role"))));
-        assertTrue(missing.answers().get(0).get("text").toString().contains("whisper-answer"));
+                .allMatch(row -> "unknown".equals(row.get("role_status")) && "Не определено".equals(row.get("role"))));
+        assertEquals("", missing.answers().get(0).get("text"));
+        assertEquals(true, missing.answers().get(0).get("transcriptIncomplete"));
         doReturn(new NemotronAsrClient.Reply(503, "")).when(whisper).post(anyString(), any(byte[].class));
         assertThrows(java.io.IOException.class, () -> transcriber.transcribe(id, wave, journal, input,
                 directory.resolve("whisper-failure.pcm"), whisper, true));
+    }
+
+    @Test
+    void gap_remains_blocking_for_unknown_and_conflicting_spans_but_not_known_interviewer_only() {
+        var gap = new ru.sttplatform.gateway.session.FinalAnswerAssembler.Word(
+                "", 100, 500, "Не определено", "system", "unavailable");
+        var spans = java.util.List.of(
+                new ru.sttplatform.stt.transcript.FinalTranscriptBuilder.SpeakerSpan(100, 400, "Интервьюер 2", "i", false),
+                new ru.sttplatform.stt.transcript.FinalTranscriptBuilder.SpeakerSpan(200, 300, "Кандидат", "c", false));
+        var parts = FinalizationTranscriber.candidateGapParts(gap, spans);
+        assertEquals(java.util.List.of(200L, 400L), parts.stream().map(part -> part.start()).toList());
+        assertEquals(java.util.List.of(300L, 500L), parts.stream().map(part -> part.end()).toList());
     }
 
     private static void writeCompleteJournal(String id, Path journal, int samples) throws Exception {

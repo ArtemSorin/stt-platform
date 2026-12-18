@@ -26,9 +26,19 @@ dc() {
         docker --context default compose -p stt-gpu-lan -f compose.gpu-models.yaml -f compose.lan-gpu.yaml "$@"
 }
 dc config --quiet
-dc up -d --build --wait --wait-timeout 2400 nemotron-asr nemotron-diar whisper-final
+dc up -d --build --wait --wait-timeout 1200 nemotron-asr nemotron-diar
 curl --noproxy '*' -fsS --max-time 10 http://127.0.0.1:9000/health >/dev/null
 printf 'Authorization: Bearer %s\n' "$NEMOTRON_DIAR_TOKEN" |
     curl --noproxy '*' -fsS --max-time 10 -H @- http://127.0.0.1:9002/ready >/dev/null
-curl --noproxy '*' -fsS --max-time 10 http://127.0.0.1:9004/health >/dev/null
-printf 'GPU models are ready: Nemotron ASR, Nemotron Diarization, Whisper final.\n'
+# Retire only the previous Whisper service from this Compose project.
+# Do not remove any containers, images, volumes or SSH processes.
+retired=$(sudo docker --context default ps -q --filter label=com.docker.compose.project=stt-gpu-lan \
+    --filter label=com.docker.compose.service=whisper-final)
+if [ -n "$retired" ]; then
+    while IFS= read -r container; do
+        identity=$(sudo docker --context default inspect -f '{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}}' "$container")
+        test "$identity" = "stt-gpu-lan whisper-final"
+        sudo docker --context default stop -t 30 "$container" >/dev/null
+    done <<<"$retired"
+fi
+printf 'GPU models are ready: Nemotron ASR and Nemotron Diarization.\n'

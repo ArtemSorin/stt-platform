@@ -7,13 +7,3 @@ services:
   nemotron-diar:
     environment:
       NEMOTRON_AMD_ALLOW_UNCAPPED: "1"
-  whisper-final:
-    build:
-      context: stt-service/whisper
-    group_add: ["${NEMOTRON_AMD_RENDER_GID}"]
-    devices: ["${NEMOTRON_AMD_RENDER_NODE}:${NEMOTRON_AMD_RENDER_NODE}:rw"]
-    environment:
-      WHISPER_AMD_RENDER_NODE: ${NEMOTRON_AMD_RENDER_NODE}
-      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/radeon_icd.json
-    ports:
-      - "127.0.0.1:9004:9004"

@@ -14,7 +14,7 @@
 mvn --batch-mode --no-transfer-progress verify
 mvn --batch-mode --no-transfer-progress -pl stt-service,analytics-service -am package javadoc:javadoc
 node --test stt-service/src/test/js/*.test.cjs
-python -m unittest discover -s stt-service/whisper -p "test_*.py" -v
+python -m unittest discover -s stt-service/nemotron-asr -p "test_*.py" -v
 python -m unittest discover -s analytics-service/judge -p "test_*.py" -v
 npx --yes @redocly/cli@1.34.2 lint docs/api/stt.openapi.yaml docs/api/analytics.openapi.yaml docs/api/whisper-helper.openapi.yaml docs/api/frida-helper.openapi.yaml
 ```
