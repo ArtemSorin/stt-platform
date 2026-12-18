@@ -8,6 +8,7 @@ import ru.sttplatform.stt.transcript.ArchiveWave;
 import ru.sttplatform.stt.transcript.FinalTranscriptBuilder;
 import ru.sttplatform.stt.transcript.InterviewAudioSpool;
 import ru.sttplatform.stt.transcript.PostInterviewAsr;
+import ru.sttplatform.stt.transcript.WhisperFinalTranscript;
 import ru.sttplatform.stt.nemotron.NemotronAsrClient;
 
 import java.io.IOException;
@@ -59,17 +60,19 @@ public final class FinalizationTranscriber {
         int channels = input.path("channels").asInt();
         long samples = input.path("samples").asLong(-1);
         boolean testMode = input.path("testMode").asBoolean();
+        boolean whisperFinal = "whisper".equals(input.path("finalBackend").asText());
         if (input.path("schemaVersion").asInt() != 1 || !id.equals(input.path("sessionId").asText()) || input.path("sampleRate").asInt() != RATE
-                || (channels != 1 && channels != 2) || samples <= 0 || !input.path("words").isArray()
-                || !input.path("roles").isArray()) throw new IOException("Некорректные данные записи");
+                || (channels != 1 && channels != 2) || samples <= 0
+                || (!whisperFinal && (!input.path("words").isArray() || !input.path("roles").isArray()))) throw new IOException("Некорректные данные записи");
         var intervals = new InterviewJournalReplay().read(journal, id, samples);
         ArchiveWave.extract(wave, pcm, channels, samples);
         try (var audio = InterviewAudioSpool.openExisting(pcm, channels == 2, samples)) {
-            if ("whisper".equals(input.path("finalBackend").asText())) {
+            if (whisperFinal) {
                 if (!(whisper instanceof ru.sttplatform.stt.nemotron.WhisperFinalClient))
                     throw new IOException("Whisper final endpoint is required for this archived job");
-                var rows = ru.sttplatform.stt.transcript.WhisperFinalTranscript.decode(
-                        audio, whisper, (done, total) -> {}, testMode);
+                var rows = WhisperFinalTranscript.decode(
+                        audio, whisper, (done, total) -> {}, testMode,
+                        WhisperFinalTranscript.archivedRoles(input.path("roles"), samples));
                 List<FinalAnswerAssembler.Word> words = new ArrayList<>();
                 for (var row : rows) words.add(new FinalAnswerAssembler.Word(String.valueOf(row.get("word")),
                         Math.round(((Number) row.get("start")).doubleValue() * RATE),

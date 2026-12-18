@@ -1854,7 +1854,7 @@ public final class Orchestrator implements AutoCloseable {
                         transcriptChunksTotal = total;
                         try { if (transcriptTiming != null) transcriptTiming.progress(done); }
                         catch (Exception error) { log.warn("Whisper final timing probe failed", error); }
-                    }, testMode);
+                    }, testMode, finalDiarizationSpans);
             synchronized (this) { fullTranscriptWords = rows; }
             return;
         }

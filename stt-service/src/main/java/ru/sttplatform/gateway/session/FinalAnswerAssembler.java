@@ -64,8 +64,8 @@ public final class FinalAnswerAssembler {
                 boolean eligible = testMode ? "test".equals(word.source()) : "system".equals(word.source());
                 if (!eligible) continue;
                 boolean overlaps = word.start() < interval.end() && word.end() > interval.start();
-                // Whisper does not identify remote speakers. The report uses only the system
-                // channel inside the confirmed answer window; the saved transcript remains unlabeled.
+                // Old or degraded Whisper recordings without a usable role timeline retain
+                // the channel-only report path. A partially labeled recording does not guess roles.
                 boolean channelBased = "whisper".equals(word.model()) && "channel_only".equals(word.roleStatus()) && !testMode;
                 if (overlaps && ((!channelBased && "Не определено".equals(word.role())) || "unavailable".equals(word.model()))) {
                     if (!warnings.contains("Неопределённая роль или нераспознанный участок")) warnings.add("Неопределённая роль или нераспознанный участок");

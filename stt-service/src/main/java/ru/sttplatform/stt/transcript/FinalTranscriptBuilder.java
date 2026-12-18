@@ -42,6 +42,12 @@ public final class FinalTranscriptBuilder {
      */
     public List<Map<String, Object>> build(InterviewAudioSpool source, List<PostInterviewAsr.Word> words,
                                            List<SpeakerSpan> spans, boolean testMode) throws IOException {
+        return build(source, words, spans, testMode, false);
+    }
+
+    // Whisper treats contradictory roles for one voice as separate evidence, not as the same span.
+    List<Map<String, Object>> build(InterviewAudioSpool source, List<PostInterviewAsr.Word> words,
+                                    List<SpeakerSpan> spans, boolean testMode, boolean strictRoles) throws IOException {
         List<SpeakerSpan> ordered = spans.stream().sorted(Comparator.comparingLong(SpeakerSpan::start)).toList();
         long[] maxEnds = new long[ordered.size()];
         for (int i = 0; i < ordered.size(); i++)
@@ -72,8 +78,10 @@ public final class FinalTranscriptBuilder {
                 for (int index = low; index < ordered.size() && ordered.get(index).start() < word.end(); index++) {
                     SpeakerSpan span = ordered.get(index);
                     long overlap = Math.max(0, Math.min(word.end(), span.end()) - Math.max(word.start(), span.start()));
-                    if (overlap > overlaps.getOrDefault(span.speaker(), 0L)) {
-                        overlaps.put(span.speaker(), overlap); perSpeaker.put(span.speaker(), span);
+                    String key = strictRoles ? span.speaker() + "\n" + (span.role().startsWith("Интервьюер")
+                            ? "Интервьюер" : span.role()) : span.speaker();
+                    if (overlap > overlaps.getOrDefault(key, 0L)) {
+                        overlaps.put(key, overlap); perSpeaker.put(key, span);
                     }
                 }
                 for (var entry : overlaps.entrySet()) {
