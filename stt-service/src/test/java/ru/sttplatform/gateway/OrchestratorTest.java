@@ -34,6 +34,48 @@ class OrchestratorTest {
     }
 
     @Test
+    void low_nonzero_background_advances_candidate_vad_without_admitting_other_or_unknown_speech() {
+        var orchestrator = mock(Orchestrator.class, CALLS_REAL_METHODS);
+        var detector = new ru.sttplatform.stt.integration.EndpointDetector(
+                new ru.sttplatform.stt.integration.EndpointDetector.Config());
+        ReflectionTestUtils.setField(orchestrator, "answerArmed", true);
+        ReflectionTestUtils.setField(orchestrator, "candidateDetector", detector);
+        ReflectionTestUtils.setField(orchestrator, "analyticsSendLock", new Object());
+        ReflectionTestUtils.setField(orchestrator, "finalWords", List.of());
+        ReflectionTestUtils.setField(orchestrator, "spans",
+                List.of(new Orchestrator.VoiceSpan(1600, 2400, "Интервьюер 2", "other", false)));
+        ReflectionTestUtils.setField(orchestrator, "preliminaryWords", Map.of());
+        var peer = mock(ru.sttplatform.common.ws.WsPeer.class);
+        when(peer.isOpen()).thenReturn(true);
+        ReflectionTestUtils.setField(orchestrator, "interview", peer);
+
+        byte[] roomNoise = new byte[1600];
+        for (int i = 0; i < roomNoise.length; i += 2) roomNoise[i] = 100;
+        byte[] speech = new byte[1600];
+        java.util.Arrays.fill(speech, (byte) 30);
+        ReflectionTestUtils.invokeMethod(orchestrator, "observeCandidateAudio", 0L, roomNoise, new byte[1600]);
+        org.junit.jupiter.api.Assertions.assertEquals(50, detector.audioMs());
+        ReflectionTestUtils.invokeMethod(orchestrator, "observeCandidateAudio", 800L, speech, new byte[1600]);
+        ReflectionTestUtils.invokeMethod(orchestrator, "observeCandidateAudio", 1600L, roomNoise, new byte[1600]);
+        org.junit.jupiter.api.Assertions.assertEquals(50, detector.audioMs());
+
+        // A confirmed answer followed by a quiet captured pause must reach the analytics endpoint.
+        ReflectionTestUtils.setField(orchestrator, "spans",
+                List.of(new Orchestrator.VoiceSpan(2400, 4000, "Кандидат", "candidate", false)));
+        for (long first = 2400; first < 4000; first += 800) {
+            ReflectionTestUtils.invokeMethod(orchestrator, "observeCandidateAudio", first, speech, speech);
+        }
+        org.junit.jupiter.api.Assertions.assertEquals(
+                ru.sttplatform.stt.integration.EndpointDetector.State.SPEAKING, detector.state());
+        for (long first = 4000; first < 16800; first += 800) {
+            ReflectionTestUtils.invokeMethod(orchestrator, "observeCandidateAudio", first, roomNoise, new byte[1600]);
+        }
+        org.junit.jupiter.api.Assertions.assertEquals(
+                ru.sttplatform.stt.integration.EndpointDetector.State.ENDPOINT, detector.state());
+
+    }
+
+    @Test
     void other_voice_is_excluded_from_candidate_audio_in_both_channel_modes() {
         byte[] system = {1, 1, 2, 2, 3, 3, 4, 4};
         var spans = List.of(new Orchestrator.VoiceSpan(10, 14, "Кандидат", "candidate", false),

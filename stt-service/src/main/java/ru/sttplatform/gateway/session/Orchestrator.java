@@ -511,8 +511,9 @@ public final class Orchestrator implements AutoCloseable {
             boolean inReserve = diarizationFallback && end > fallbackStartSample;
             boolean candidate = overlapsRole(first, end, "Кандидат");
             boolean other = overlapsOtherRole(first, end);
-            // Только цифровая тишина безопасна без роли: тихая чужая речь не должна завершить ответ.
-            boolean confirmedSilence = rms(rawFrame) == 0 && !other;
+            // Не ждём метку говорящего для неслышимого фонового шума: иначе таймер окончания
+            // ответа не движется даже в паузах. Подтверждённый другой голос по-прежнему исключаем.
+            boolean confirmedSilence = rms(rawFrame) < VOICE_RMS_FLOOR && !other;
             if (!testMode && !inReserve && !(candidate && !other) && !confirmedSilence) continue;
             int beforeAnswer = (int) Math.min(frame.length, Math.max(0, answerStartSample - first) * 2);
             java.util.Arrays.fill(frame, 0, beforeAnswer, (byte) 0);
