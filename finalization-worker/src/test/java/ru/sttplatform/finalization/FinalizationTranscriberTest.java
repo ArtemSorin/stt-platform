@@ -166,6 +166,44 @@ class FinalizationTranscriberTest {
                 directory.resolve("no-reserve.pcm"), whisper, true));
     }
 
+    @Test
+    void whisperJobUsesBothChannelsAndNeverFallsBackToLiveEvidence() throws Exception {
+        String id = java.util.UUID.randomUUID().toString();
+        Path raw = directory.resolve("whisper.pcm"), wave = directory.resolve("whisper.wav"), journal = directory.resolve("whisper.jsonl");
+        var stereo = ByteBuffer.allocate(16_000 * 4).order(ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < 16_000; i++) stereo.putShort((short) 1000).putShort((short) -3000);
+        Files.write(raw, stereo.array());
+        ArchiveWave.write(raw, wave, 2, 16_000);
+        writeCompleteJournal(id, journal, 16_000);
+        var input = Json.tree("""
+                {"schemaVersion":1,"sessionId":"%s","channels":2,"sampleRate":16000,"samples":16000,
+                 "finalBackend":"whisper","transcriptionMode":"hybrid",
+                 "systemLiveCoverage":{"complete":true,"acknowledgedSamples":16000},
+                 "words":[{"model":"nemotron_stream","source":"system","status":"final",
+                           "word":"old-live-text","start":0.1,"end":0.4}],
+                 "roles":[{"start":0,"end":16000,"role":"Interviewer","speaker":"wrong"}]}
+                """.formatted(id));
+        var whisper = mock(ru.sttplatform.stt.nemotron.WhisperFinalClient.class);
+        when(whisper.post(anyString(), any(byte[].class))).thenAnswer(call -> {
+            byte[] audio = call.getArgument(1);
+            int sample = ByteBuffer.wrap(audio).order(ByteOrder.LITTLE_ENDIAN).getShort();
+            String word = sample > 0 ? "whisper-answer" : "whisper-question";
+            return new NemotronAsrClient.Reply(200,
+                    "{\"words\":[{\"word\":\"" + word + "\",\"start\":0.1,\"end\":0.4}]}");
+        });
+        var transcriber = new FinalizationTranscriber();
+        var result = transcriber.transcribe(id, wave, journal, input,
+                directory.resolve("whisper-restored.pcm"), whisper);
+        assertEquals("whisper", result.source());
+        assertEquals("whisper-answer", result.answers().get(0).get("text"));
+        assertTrue(result.words().stream().allMatch(row -> "whisper".equals(row.get("model"))));
+        assertEquals(2, result.words().size());
+        verify(whisper, times(2)).post(eq("/transcribe-json-vad"), any(byte[].class));
+        doReturn(new NemotronAsrClient.Reply(503, "")).when(whisper).post(anyString(), any(byte[].class));
+        assertThrows(java.io.IOException.class, () -> transcriber.transcribe(id, wave, journal, input,
+                directory.resolve("whisper-failure.pcm"), whisper, true));
+    }
+
     private static void writeCompleteJournal(String id, Path journal, int samples) throws Exception {
         String prefix = "{\"sessionId\":\"" + id + "\",\"eventSequence\":0,\"audioSample\":0,\"attemptId\":1,\"type\":\"ready\",\"questionId\":\"Q1\"}\n"
                 + "{\"sessionId\":\"" + id + "\",\"eventSequence\":1,\"audioSample\":" + samples

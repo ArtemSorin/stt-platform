@@ -51,6 +51,7 @@ public final class FinalizationWorker implements ApplicationRunner, AutoCloseabl
     private final String token, bucket;
     private final S3Client s3;
     private final NemotronAsrClient whisper;
+    private final ru.sttplatform.stt.nemotron.WhisperFinalClient whisperFinal;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
     private final AtomicBoolean stopping = new AtomicBoolean();
     private Thread worker;
@@ -61,13 +62,15 @@ public final class FinalizationWorker implements ApplicationRunner, AutoCloseabl
                               @Value("${archive.s3.bucket}") String bucket,
                               @Value("${archive.s3.access-key}") String access,
                               @Value("${archive.s3.secret-key}") String secret,
-                              @Value("${NEMOTRON_ASR_URL:http://127.0.0.1:9000}") String whisperUrl) {
+                              @Value("${NEMOTRON_ASR_URL:http://127.0.0.1:9000}") String whisperUrl,
+                              @Value("${WHISPER_URL:}") String finalUrl) {
         if (token.length() < 32 || bucket.isBlank() || access.isBlank() || secret.isBlank() || whisperUrl.isBlank())
             throw new IllegalArgumentException("Не настроены параметры обработчика");
         this.analytics = URI.create(analytics); this.token = token; this.bucket = bucket;
         this.s3 = S3Client.builder().endpointOverride(URI.create(endpoint)).region(Region.US_EAST_1)
                 .forcePathStyle(true).credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(access, secret))).build();
         this.whisper = new NemotronAsrClient(new NemotronAsrProperties(whisperUrl));
+        this.whisperFinal = new ru.sttplatform.stt.nemotron.WhisperFinalClient(finalUrl);
     }
 
     @Override public void run(ApplicationArguments args) {
@@ -190,8 +193,11 @@ public final class FinalizationWorker implements ApplicationRunner, AutoCloseabl
         download(id, audio, wave);
         download(id, inputs.path("interview_events_jsonl"), journal);
         download(id, inputs.path("replay_inputs_json"), replay);
+        var input = Json.MAPPER.readTree(replay.toFile());
+        boolean finalWhisperSelected = "whisper".equals(input.path("finalBackend").asText());
+        if (finalWhisperSelected && !whisperFinal.configured()) throw new IOException("WHISPER_URL is required for this archived job");
         var decoded = new FinalizationTranscriber().transcribe(id, wave, journal,
-                Json.MAPPER.readTree(replay.toFile()), dir.resolve("audio.pcm"), whisper, allowVoskFallback);
+                input, dir.resolve("audio.pcm"), finalWhisperSelected ? whisperFinal : whisper, allowVoskFallback);
         checkLease(leaseLost);
         var scoringInput = new java.util.LinkedHashMap<String, Object>();
         scoringInput.put("transcriptSource", decoded.source());

@@ -18,6 +18,7 @@ import java.time.Duration;
  * @version 1.0.0
  */
 @Component
+@org.springframework.context.annotation.Primary
 public class NemotronAsrClient {
     /**
      * Ответ Nemotron ASR-сервера.

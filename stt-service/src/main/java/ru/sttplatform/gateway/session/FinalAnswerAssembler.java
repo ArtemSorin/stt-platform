@@ -64,13 +64,16 @@ public final class FinalAnswerAssembler {
                 boolean eligible = testMode ? "test".equals(word.source()) : "system".equals(word.source());
                 if (!eligible) continue;
                 boolean overlaps = word.start() < interval.end() && word.end() > interval.start();
-                if (overlaps && ("Не определено".equals(word.role()) || "unavailable".equals(word.model()))) {
+                // Whisper does not identify remote speakers. The report uses only the system
+                // channel inside the confirmed answer window; the saved transcript remains unlabeled.
+                boolean channelBased = "whisper".equals(word.model()) && "channel_only".equals(word.roleStatus()) && !testMode;
+                if (overlaps && ((!channelBased && "Не определено".equals(word.role())) || "unavailable".equals(word.model()))) {
                     if (!warnings.contains("Неопределённая роль или нераспознанный участок")) warnings.add("Неопределённая роль или нераспознанный участок");
                     continue;
                 }
                 long midpoint = word.start() + (word.end() - word.start()) / 2;
                 if (midpoint < interval.start() || midpoint >= interval.end()) continue;
-                if (!"Кандидат".equals(word.role()) && !"Кандидат (резерв Vosk)".equals(word.role())
+                if (!channelBased && !"Кандидат".equals(word.role()) && !"Кандидат (резерв Vosk)".equals(word.role())
                         && !"Кандидат (резерв Nemotron)".equals(word.role())) continue;
                 if ("fallback".equals(word.roleStatus())
                         && !warnings.contains("Для части ответа использован резерв диаризации без подтверждения роли"))

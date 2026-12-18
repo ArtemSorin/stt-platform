@@ -65,6 +65,28 @@ public final class FinalizationTranscriber {
         var intervals = new InterviewJournalReplay().read(journal, id, samples);
         ArchiveWave.extract(wave, pcm, channels, samples);
         try (var audio = InterviewAudioSpool.openExisting(pcm, channels == 2, samples)) {
+            if ("whisper".equals(input.path("finalBackend").asText())) {
+                if (!(whisper instanceof ru.sttplatform.stt.nemotron.WhisperFinalClient))
+                    throw new IOException("Whisper final endpoint is required for this archived job");
+                var rows = ru.sttplatform.stt.transcript.WhisperFinalTranscript.decode(
+                        audio, whisper, (done, total) -> {}, testMode);
+                List<FinalAnswerAssembler.Word> words = new ArrayList<>();
+                for (var row : rows) words.add(new FinalAnswerAssembler.Word(String.valueOf(row.get("word")),
+                        Math.round(((Number) row.get("start")).doubleValue() * RATE),
+                        Math.round(((Number) row.get("end")).doubleValue() * RATE),
+                        String.valueOf(row.get("role")), String.valueOf(row.get("source")), "whisper",
+                        String.valueOf(row.get("role_status"))));
+                List<Map<String,Object>> answers = new ArrayList<>();
+                for (var answer : new FinalAnswerAssembler().assemble(intervals, words, testMode)) {
+                    var q = answer.interval();
+                    answers.add(Json.map("answerId", q.answerId(), "questionId", q.questionId(),
+                            "followUpId", q.followUpId(), "attemptId", q.attemptId(), "text", answer.text(),
+                            "skipped", q.start() == q.end() && answer.text().isBlank(),
+                            "source", "whisper", "transcriptIncomplete", !answer.warnings().isEmpty()));
+                }
+                return new Result(List.copyOf(answers), rows, "whisper",
+                        new InterviewJournalReplay().readAskedQuestions(journal, id, samples));
+            }
             List<FinalTranscriptBuilder.SpeakerSpan> roles = new ArrayList<>();
             List<PostInterviewAsr.SpeechEvidence> evidence = new ArrayList<>();
             for (JsonNode row : input.path("roles")) {
