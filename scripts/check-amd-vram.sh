@@ -17,6 +17,8 @@ device="/sys/class/drm/renderD$index/device"
 total="$(cat "$device/mem_info_vram_total" 2>/dev/null)" ||
     fail "Cannot read AMDGPU VRAM capacity for $node."
 case "$total" in ''|*[!0-9]*) fail "Invalid VRAM capacity: $total" ;; esac
-[ "$total" -gt 0 ] && [ "$total" -le 4294967296 ] ||
+[ "$total" -gt 0 ] || fail 'AMDGPU reports no usable VRAM.'
+if [ "${NEMOTRON_AMD_ALLOW_UNCAPPED:-0}" != 1 ] && [ "$total" -gt 4294967296 ]; then
     fail 'GPU start refused: configure amdgpu.vramlimit=4096 on a dedicated Linux host and reboot, or run the default CPU profile.'
+fi
 printf 'AMDGPU VRAM capacity: %s bytes (%s)\n' "$total" "$node"

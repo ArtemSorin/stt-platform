@@ -93,7 +93,9 @@ def check_amd_budget():
     if (device / "vendor").read_text().strip() != "0x1002" or (device / "driver").resolve().name != "amdgpu":
         raise ValueError("Render device must use the AMDGPU driver")
     cap = int((device / "mem_info_vram_total").read_text())
-    if not 0 < cap <= 4 * 1024**3:
+    if cap <= 0:
+        raise ValueError("AMDGPU reports no usable VRAM")
+    if os.environ.get("NEMOTRON_AMD_ALLOW_UNCAPPED") != "1" and cap > 4 * 1024**3:
         raise ValueError("Configure amdgpu.vramlimit=4096 before starting GPU ASR")
 
 
@@ -108,6 +110,8 @@ async def native_runtime(app):
         if device == "vulkan":
             check_amd_budget()
         path = await asyncio.to_thread(acquire_model)
+        # LAN Radeon profile opts out of batching while the Vulkan crash is investigated.
+        batching = ["--asr.batching.enabled=false"] if os.environ.get("NEMOTRON_ASR_DISABLE_BATCHING") == "1" else []
         process = await asyncio.create_subprocess_exec(
             "nemo-speech", "serve", "--asr-model", str(path),
             "--host", "127.0.0.1", "--port", "9001", "--no-ui", "--threads", "8",
@@ -115,6 +119,7 @@ async def native_runtime(app):
             "--asr.backend.threads", str(threads),
             "--asr.backend.gpu", "-1" if device == "cpu" else "0",
             "--endpointing",
+            *batching,
             "--asr.streaming.chunk_size", "0.16",
             "--asr.streaming.rnnt_right_context", "1",
             env={**os.environ, "OMP_NUM_THREADS": str(threads)},
