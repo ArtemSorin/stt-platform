@@ -15,6 +15,9 @@ public final class ItOneAssessment {
     private static final Pattern ADMISSION = Pattern.compile(
             "(?iuU)(?:\\bне\\s+(?:знаю|помню|сталкивался|уверен)\\b|\\bзатрудняюсь\\s+ответить\\b|\\bбез\\s+опыта\\b)");
 
+    private static final int MIN_INCOMPLETE_WORDS = 12;
+    private static final double MIN_INCOMPLETE_BANK_COVERAGE = 1.0 / 3.0;
+
     private ItOneAssessment() {}
 
     /** Оценивает один вопрос по финальным результатам FRIDA либо по резервным признакам банка.
@@ -46,8 +49,11 @@ public final class ItOneAssessment {
         if (!verdicts.isEmpty())
             return fromFrida(verdicts, answered, detail.terminology(), explicitAdmission, bankCoverage);
 
-        if (answered.stream().anyMatch(InterviewDetails.AttemptDetail::transcriptIncomplete))
-            return insufficient("Финальная транскрипция отмечена как неполная, а FRIDA не вернула пригодную оценку", answered.size());
+        boolean incomplete = answered.stream().anyMatch(InterviewDetails.AttemptDetail::transcriptIncomplete);
+        // Transcript length alone is not evidence; use only coverage recomputed against the
+        // bank from final answers (not the original live verdict or FRIDA's coverage).
+        if (incomplete && (words < MIN_INCOMPLETE_WORDS || bankCoverage < MIN_INCOMPLETE_BANK_COVERAGE || explicitAdmission))
+            return insufficient("Финальная транскрипция неполная, FRIDA не вернула пригодную оценку и по правилам банка недостаточно подтверждений", answered.size());
 
         double quality = explicitAdmission ? 0
                 : clamp(0.50 * detail.coverage() + 0.25 * detail.completeness() / 10.0
@@ -56,6 +62,8 @@ public final class ItOneAssessment {
         String comment = String.format(Locale.ROOT,
                 "Резервная оценка по правилам активного банка: %d/5; покрытие %.0f%%, полнота %.0f%%, техническая точность %.0f%%. FRIDA не вернула пригодный вердикт по финальному тексту.",
                 score, detail.coverage() * 100, detail.completeness() * 10, detail.technical() * 10);
+        if (incomplete)
+            comment += " Предварительно по доступной части финальной транскрипции; транскрипция неполная.";
         return new Result(score, EvidenceSource.BANK_FALLBACK, comment, quality, 0, answered.size());
     }
 

@@ -128,8 +128,8 @@ public final class FridaJudge implements AnswerJudge {
             if (entry != null && entry.future.isDone() && !entry.future.isCompletedExceptionally()
                     && !entry.future.isCancelled()) {
                 Verdict verdict = entry.future.getNow(null);
-                if ("d".equals(kind) && (verdict == null || !verdict.hasFacts())) {
-                    cache.remove(key); // отменённая или неполная подсказка не должна блокировать решение.
+                if (verdict == null || !verdict.hasFacts()) {
+                    cache.remove(key); // Отменённый или неполный вердикт не должен блокировать повторную оценку.
                     entry = null;
                 }
             }
@@ -141,8 +141,8 @@ public final class FridaJudge implements AnswerJudge {
                 CacheEntry created = entry;
                 future.whenComplete((verdict, error) -> {
                     synchronized (cache) {
-                        if (error != null || ("d".equals(kind) && (verdict == null || !verdict.hasFacts())))
-                            cache.remove(key, created); // сбои, отмены и неполные решения остаются повторяемыми.
+                        if (error != null || verdict == null || !verdict.hasFacts())
+                            cache.remove(key, created); // Сбои, отмены и неполные вердикты остаются повторяемыми.
                         trimCache();
                     }
                 });

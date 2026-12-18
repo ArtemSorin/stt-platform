@@ -126,7 +126,8 @@ public final class FinalizationScoringController {
                     }
                 });
         live.setJudge(judgeProperties.enabled() ? judge : null, judgeProperties.decisionDeadlineMs());
-        live.setRefinementWait(properties.whisperWaitMs());
+        // Separate from the live refinement wait and below the worker's five-minute HTTP deadline.
+        live.setFinalScoringBudget(165_000);
         live.setExport(details -> {
             var resultsByAnswer = request.askedQuestions() == null
                     ? java.util.Map.<Integer, InterviewDetails.QuestionDetail>of()
