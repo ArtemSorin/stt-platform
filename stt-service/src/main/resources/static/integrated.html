@@ -34,6 +34,7 @@
     <p class="intro">Chrome или Edge: выберите весь экран и включите системный звук. Эталон кандидата записывается из звука компьютера, а во время интервью учитываются оба источника.</p>
     <section class="card" aria-label="Состояние интервью">
       <div class="topline"><span id="light" class="light"></span><span id="phase">Ожидание</span><span id="timer">00:00</span></div>
+      <div class="status-content"><div>
       <div class="role-label">Кто говорит сейчас</div>
       <div id="role" class="role">—</div>
       <p id="hint" class="hint">Нажмите кнопку, разрешите микрофон и демонстрацию экрана со звуком. Попросите кандидата говорить около 10 секунд: его голос должен звучать из компьютера.</p>
@@ -42,13 +43,8 @@
         <button id="finish" class="secondary" disabled>Завершить интервью</button>
       </div>
       <p id="error" class="hint" role="status" aria-live="polite" hidden></p>
-    </section>
-    <div class="grid2">
-      <div class="stack">
-        <section class="card">
-          <h3>01 · Вопрос интервью</h3>
-          <div id="question" class="role" style="font-size:1.2rem">Появится после записи эталона</div>
-          <p id="question-meta" class="hint"></p>
+      </div>
+      <div class="voice-settings">
           <div class="controls">
             <label><input id="tts-enabled" type="checkbox" checked> Озвучивать вопросы</label>
             <label>Первый голос <select id="voice"></select></label>
@@ -56,10 +52,18 @@
           </div>
           <p id="voice-state" class="hint">Русские голоса будут чередоваться по основным вопросам; уточнения сохранят голос исходного вопроса.</p>
           <p id="tts-state" class="hint">Озвучка включена: вопрос прозвучит автоматически.</p>
+      </div></div>
+    </section>
+    <div class="grid2">
+      <div class="stack">
+        <section class="card">
+          <h3>Вопрос интервью</h3>
+          <p id="question-meta" class="hint question-meta"></p>
+          <div id="question" class="role interview-question">Появится после записи эталона</div>
           <div class="buttons"><button id="asked" class="primary" disabled hidden>Вопрос задан — слушать ответ</button><button id="skip" class="secondary" disabled>Пропустить вопрос</button></div>
         </section>
         <section class="card">
-          <h3>02 · Поток реплик</h3>
+          <h3>Поток реплик</h3>
           <div id="transcript" class="transcript">—</div>
           <p id="partial" class="hint">Промежуточный текст появится здесь.</p>
           <p class="hint">Слова без надёжно подтверждённой роли сохраняются как «Не определено».</p>
@@ -67,7 +71,7 @@
       </div>
       <div class="stack">
         <section class="card lav">
-          <h3>03 · Предварительная подсказка</h3>
+          <h3>Предварительная подсказка</h3>
           <div id="preview" class="preview">Предварительной подсказки пока нет</div>
           <div id="decision">Ожидаем ответ кандидата</div>
         </section>
@@ -84,7 +88,7 @@
       </div>
     </div>
     <section id="transcript-result" class="card" hidden aria-live="polite">
-      <h3>04 · Полная транскрипция</h3><p id="transcript-result-state"></p>
+      <h3>Полная транскрипция</h3><p id="transcript-result-state"></p>
       <div id="transcript-actions" hidden>
         <button id="transcript-show-timed" type="button">С таймкодами</button><button id="transcript-show-plain" type="button">Без таймкодов</button>
         <a id="transcript-zip">Скачать транскрипцию</a><a id="transcript-link">Ссылка на эту транскрипцию</a>
