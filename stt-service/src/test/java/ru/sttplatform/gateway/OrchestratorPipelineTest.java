@@ -11,8 +11,6 @@ import ru.sttplatform.gateway.session.Orchestrator;
 import ru.sttplatform.stt.integration.IntegrationProperties;
 import ru.sttplatform.stt.transcript.ArchiveWave;
 import ru.sttplatform.stt.transcript.InterviewAudioSpool;
-import ru.sttplatform.stt.vosk.SpeechSession;
-import ru.sttplatform.stt.vosk.SpeechSessionFactory;
 import ru.sttplatform.testsupport.MiniWsServer;
 
 import java.nio.file.Path;
@@ -22,14 +20,11 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.Mockito.*;
 import static ru.sttplatform.testsupport.MiniWsServer.await;
 
 /**
  * Настоящий сетевой мост stt-service ⇄ analytics-service: Orchestrator подключается по WebSocket к двум мини-серверам
- * (STT и аналитика), Vosk подменён сценарием. Проверяется: порядок и нумерация событий, передача «конца ответа»,
+ * (STT и аналитика), Nemotron подменён сценарием. Проверяется: порядок и нумерация событий, передача «конца ответа»,
  * реакция на решение/откат, защита от чужих и несогласованных событий, завершение сеанса.
  * Требует переменную окружения INTERVIEW_EVENTS_TOKEN (≥ 32 символов) — её задаёт maven-surefire.
  */
@@ -41,8 +36,6 @@ class OrchestratorPipelineTest {
     MiniWsServer stt, analytics;
     final List<JsonNode> received = new CopyOnWriteArrayList<>();
     Orchestrator orchestrator;
-    SpeechSessionFactory factory;
-    final AtomicInteger acceptCalls = new AtomicInteger();
     volatile String partialText = "джей ви эм это виртуальная машина";
     long nextSample;
     final AtomicInteger outSeq = new AtomicInteger(1);
@@ -63,18 +56,6 @@ class OrchestratorPipelineTest {
                             "excelError", "")));
             } catch (Exception e) { throw new IllegalStateException(e); }
         };
-
-        SpeechSession speech = mock(SpeechSession.class);
-        when(speech.accept(any(), anyInt())).thenAnswer(inv -> {
-            int n = acceptCalls.incrementAndGet();
-            byte[] frame = inv.getArgument(0);
-            boolean voiced = false;
-            for (byte b : frame) if (b != 0) { voiced = true; break; }
-            return voiced ? new SpeechSession.Event("partial", partialText + " " + n) : null;
-        });
-        when(speech.finish()).thenReturn(new SpeechSession.Event("final", partialText));
-        factory = mock(SpeechSessionFactory.class);
-        when(factory.create()).thenReturn(speech);
 
         orchestrator = new Orchestrator(dir, stt.httpUrl(), analytics.httpUrl(), "s1", false,
                 new IntegrationProperties(null, null), null, true, "Иван");
@@ -110,7 +91,7 @@ class OrchestratorPipelineTest {
         }
     }
 
-    /** Единственный live Vosk присылает слова с временными метками; второго локального ASR нет. */
+    /** Единственный live Nemotron присылает слова с временными метками; второго локального ASR нет. */
     private void sendSystemWords() throws Exception {
         stt.awaitConnection(0, 3000).sendText(Json.write(Json.map("type", "final", "text", partialText,
                 "words", List.of(Json.map("word", "джей", "start", .2, "end", .3),
@@ -378,7 +359,7 @@ class OrchestratorPipelineTest {
                 var connection = separateStt.awaitConnection(0, 3000);
                 assertTrue(await(() -> !connection.binaries.isEmpty(), 3000));
                 assertArrayEquals(system, connection.binaries.get(0));
-                assertEquals(1, separateStt.connections.size(), "микрофон не открывает соединение с Vosk");
+                assertEquals(1, separateStt.connections.size(), "микрофон не открывает соединение с Nemotron");
             }
         }
     }
@@ -471,7 +452,7 @@ class OrchestratorPipelineTest {
         feed(new byte[FRAME_BYTES], 4);                      // 200 мс тишины
         sendSystemWords();
         assertTrue(await(() -> partialText.equals(orchestrator.status().get("mixed_transcript")), 3000),
-                "тестовые слова Vosk должны попасть в общую временную шкалу до подачи речи");
+                "тестовые слова Nemotron должны попасть в общую временную шкалу до подачи речи");
         feed(voiced(), 30);                                  // 1,5 с речи
         long silenceStart = System.nanoTime();
         feed(new byte[FRAME_BYTES], 12);                     // 600 мс тишины → мягкий конец на 450 мс
@@ -492,11 +473,10 @@ class OrchestratorPipelineTest {
         }
         JsonNode endpoint = frames.stream().filter(f -> "ENDPOINT".equals(f.path("vadState").asText())).findFirst().orElseThrow();
         assertTrue(endpoint.path("silenceMs").asLong() >= 450);
-        assertEquals("snapshot", endpoint.path("asrType").asText(), "текст берётся из общего Vosk без второго распознавания");
+        assertEquals("snapshot", endpoint.path("asrType").asText(), "текст берётся из общего Nemotron без второго распознавания");
         assertTrue(endpoint.path("text").asText().contains("джей"));
         assertEquals(800, endpoint.path("samples").asInt());
         assertTrue(frames.stream().anyMatch(f -> "SPEAKING".equals(f.path("vadState").asText())));
-        verifyNoInteractions(factory);                       // второго локального Vosk больше нет
     }
 
     @Test
@@ -610,7 +590,7 @@ class OrchestratorPipelineTest {
     }
 
     @Test
-    void audio_is_mirrored_to_the_vosk_stream() throws Exception {
+    void audio_is_mirrored_to_the_nemotron_stream() throws Exception {
         feed(voiced(), 3);
         assertTrue(await(() -> stt.connections.get(0).binaries.size() >= 3, 3000));
         assertEquals(FRAME_BYTES, stt.connections.get(0).binaries.get(0).length);

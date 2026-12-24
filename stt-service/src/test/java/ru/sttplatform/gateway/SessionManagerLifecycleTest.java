@@ -10,7 +10,7 @@ import ru.sttplatform.gateway.config.GatewayProperties;
 import ru.sttplatform.gateway.session.Orchestrator;
 import ru.sttplatform.gateway.session.SessionManager;
 import ru.sttplatform.stt.integration.IntegrationProperties;
-import ru.sttplatform.stt.whisper.WhisperClient;
+import ru.sttplatform.stt.nemotron.NemotronAsrClient;
 
 import java.nio.file.Path;
 import java.util.Map;
@@ -62,7 +62,7 @@ class SessionManagerLifecycleTest {
         return new SessionManager(registry,
                 new GatewayProperties("http://stt.invalid", "http://analytics.invalid",
                         temp.resolve("runs").toString(), temp.resolve("audio").toString()),
-                mock(WhisperClient.class), new IntegrationProperties(null, null));
+                mock(NemotronAsrClient.class), new IntegrationProperties(null, null));
     }
 
     private static Object active(String id, boolean done) throws Exception {

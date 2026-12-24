@@ -1,0 +1,9 @@
+services:
+  stt-service:
+    networks: [default, model-link]
+  finalization-worker:
+    networks: [default, model-link]
+networks:
+  model-link:
+    external: true
+    name: stt-lan-model-link

@@ -39,7 +39,7 @@ function renderReport(report, excel, integration) {
 
   const summary = document.createElement('p'); summary.className = 'hint';
   summary.textContent = `${report.finishedEarly ? 'Интервью завершено досрочно' : 'Интервью завершено'} · отвечено на ${report.answeredQuestions ?? '—'} из ${report.plannedQuestions ?? '—'} вопросов.`;
-  if (integration.report_transcript_source === 'vosk_fallback' || integration.report_transcript_source === 'mixed'
+  if (['nemotron_stream_fallback', 'vosk_fallback'].includes(integration.report_transcript_source) || integration.report_transcript_source === 'mixed'
       || integration.report_scoring_incomplete || integration.report_transcript_incomplete || integration.report_references_missing)
     summary.textContent += ' Часть результата может быть неполной; проверьте транскрипцию.';
   panel.append(summary);
@@ -134,7 +134,7 @@ async function start() {
     source.connect(worklet).connect(mute).connect(context.destination);
     await context.resume();
     const state = await request('/api/test/start', JSON.stringify({candidate:$('candidate').value.trim(),
-      whisperEnabled:$('whisper').checked}), {'Content-Type':'application/json'});
+      nemotronAsrEnabled:$('whisper').checked}), {'Content-Type':'application/json'});
     sessionId = state.session_id; sequence = 0; mode = 'live'; finishRequested = false;
     worklet.port.postMessage('start');
     $('setup').classList.add('hidden'); $('controls').classList.remove('hidden');

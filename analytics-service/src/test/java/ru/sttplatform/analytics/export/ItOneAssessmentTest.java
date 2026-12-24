@@ -59,6 +59,36 @@ class ItOneAssessmentTest {
     }
 
     @Test
+    void incomplete_substantive_final_answer_can_receive_explicitly_provisional_bank_grade() throws Exception {
+        String answer = "Метод equals проверяет логическое равенство объектов. У равных объектов hashCode обязан "
+                + "совпадать, однако одинаковый хеш не означает равенство. HashMap сначала ищет корзину "
+                + "по хешу, затем сравнивает ключи через equals.";
+        Verdict unverifiedVerdict = new Verdict(List.of(new Verdict.Fact("ключевой факт", .95)),
+                0.0, 0.0, new int[0], new double[0], .95, .95, .95, "rules", 10, false);
+        var bank = ItOneTestBank.knowledge();
+        var contractQuestion = java.util.Arrays.stream(bank.questions())
+                .filter(row -> "Q013".equals(row.question().stableId())).findFirst().orElseThrow();
+        double realCoverage = bank.analyzer().analyze(contractQuestion, answer,
+                new boolean[contractQuestion.poolSize()]).coverage();
+        assertEquals(.3376, realCoverage, .0001);
+        var partial = ItOneAssessment.evaluate(question(unverifiedVerdict, answer, true, realCoverage));
+        var complete = ItOneAssessment.evaluate(question(null, answer, false, realCoverage));
+        assertEquals(complete.score(), partial.score());
+        assertEquals(ItOneAssessment.EvidenceSource.BANK_FALLBACK, partial.source());
+        assertEquals(0, partial.evaluatedAttempts());
+        assertTrue(partial.comment().contains("Предварительно"));
+        assertTrue(partial.comment().contains("транскрипция неполная"));
+
+        var weak = ItOneAssessment.evaluate(question(null, answer, true, .32));
+        assertNull(weak.score());
+        assertEquals(ItOneAssessment.EvidenceSource.NONE, weak.source());
+        assertNull(ItOneAssessment.evaluate(question(null, "   ", true)).score());
+        assertNull(ItOneAssessment.evaluate(question(null, "Я про это вообще не знаю", true)).score());
+        assertEquals(ItOneAssessment.EvidenceSource.FRIDA,
+                ItOneAssessment.evaluate(question(verdict(.9), answer, true)).source());
+    }
+
+    @Test
     void short_answers_and_unasked_questions_have_no_grade_but_an_explicit_admission_can_be_scored() {
         var shortAnswer = ItOneAssessment.evaluate(question(null, "да", false));
         assertNull(shortAnswer.score());

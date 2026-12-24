@@ -9,6 +9,8 @@ import ru.sttplatform.diarization.audio.AudioChunk;
 import ru.sttplatform.diarization.audio.AudioFrames;
 import ru.sttplatform.diarization.config.DiarizationProperties;
 import ru.sttplatform.diarization.nemotron.NemotronStream;
+import ru.sttplatform.diarization.nemotron.DiarizationStream;
+import ru.sttplatform.diarization.nemotron.RemoteDiarizationStream;
 import ru.sttplatform.diarization.roles.Embeddings;
 
 import java.io.ByteArrayOutputStream;
@@ -42,7 +44,7 @@ public final class DiarizationSession {
     private final DiarizationProperties props;
     private final String id = UUID.randomUUID().toString();
     private final SpeakerEmbeddingExtractor extractor;
-    private final NemotronStream diarizer;
+    private final DiarizationStream diarizer;
     private final long startupAt = System.nanoTime();
     private final ByteArrayOutputStream reference = new ByteArrayOutputStream();
     private final DiarizationAudioQueue queue;
@@ -73,8 +75,9 @@ public final class DiarizationSession {
         outputDir = root.resolve(LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
                 + "-" + id.substring(0, 8));
         Files.createDirectories(root);
-        diarizer = new NemotronStream(DiarizationProperties.path(props.nemoLib(), "nemo-lib"),
-                DiarizationProperties.path(props.nemoModel(), "nemo-model"), props.preset());
+        diarizer = props.remoteUrl().isBlank() ? new NemotronStream(DiarizationProperties.path(props.nemoLib(), "nemo-lib"),
+                DiarizationProperties.path(props.nemoModel(), "nemo-model"), props.preset(), props.nemotronGpu())
+                : new RemoteDiarizationStream(props.remoteUrl(), props.remoteToken(), props.preset());
         try {
             extractor = Embeddings.extractor(DiarizationProperties.path(props.speakerModel(), "speaker-model"),
                     props.numThreads());
@@ -93,7 +96,7 @@ public final class DiarizationSession {
      * @param outputDir каталог артефактов
      */
     DiarizationSession(DiarizationProperties props, SpeakerEmbeddingExtractor extractor,
-                       NemotronStream diarizer, LiveSession session, Path outputDir) {
+                       DiarizationStream diarizer, LiveSession session, Path outputDir) {
         this.props = props;
         this.extractor = extractor;
         this.diarizer = diarizer;

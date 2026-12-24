@@ -8,7 +8,7 @@ import ru.sttplatform.gateway.config.GatewayProperties;
 import ru.sttplatform.diarization.session.DiarizationSession;
 import ru.sttplatform.diarization.session.SessionRegistry;
 import ru.sttplatform.stt.integration.IntegrationProperties;
-import ru.sttplatform.stt.whisper.WhisperClient;
+import ru.sttplatform.stt.nemotron.NemotronAsrClient;
 import ru.sttplatform.stt.transcript.InterviewAudioSpool;
 import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Path;
@@ -97,7 +97,7 @@ class ChannelAudioTest {
     @Test
     void channel_session_rejects_repeated_sequence_and_format_switch() throws Exception {
         var manager = new SessionManager(mock(SessionRegistry.class), new GatewayProperties(null, null, null),
-                mock(WhisperClient.class), mock(IntegrationProperties.class));
+                mock(NemotronAsrClient.class), mock(IntegrationProperties.class));
         Class<?> activeClass = Class.forName("ru.sttplatform.gateway.session.SessionManager$Active");
         var constructor = activeClass.getDeclaredConstructor(String.class);
         constructor.setAccessible(true);
@@ -123,7 +123,7 @@ class ChannelAudioTest {
     @Test
     void degraded_diarization_keeps_dual_channel_audio_and_interview_actions_available() throws Exception {
         var manager = new SessionManager(mock(SessionRegistry.class), new GatewayProperties(null, null, null),
-                mock(WhisperClient.class), mock(IntegrationProperties.class));
+                mock(NemotronAsrClient.class), mock(IntegrationProperties.class));
         Class<?> activeClass = Class.forName("ru.sttplatform.gateway.session.SessionManager$Active");
         var constructor = activeClass.getDeclaredConstructor(String.class);
         constructor.setAccessible(true);
@@ -154,7 +154,7 @@ class ChannelAudioTest {
     @Test
     void degraded_phase_without_an_authorized_reason_does_not_enable_fallback() throws Exception {
         var manager = new SessionManager(mock(SessionRegistry.class), new GatewayProperties(null, null, null),
-                mock(WhisperClient.class), mock(IntegrationProperties.class));
+                mock(NemotronAsrClient.class), mock(IntegrationProperties.class));
         Class<?> activeClass = Class.forName("ru.sttplatform.gateway.session.SessionManager$Active");
         var constructor = activeClass.getDeclaredConstructor(String.class);
         constructor.setAccessible(true);
@@ -180,7 +180,7 @@ class ChannelAudioTest {
     void status_poll_racing_with_audio_waits_until_the_fallback_boundary_is_accepted() throws Exception {
         var registry = mock(SessionRegistry.class);
         var manager = new SessionManager(registry, new GatewayProperties(null, null, null),
-                mock(WhisperClient.class), mock(IntegrationProperties.class));
+                mock(NemotronAsrClient.class), mock(IntegrationProperties.class));
         Class<?> activeClass = Class.forName("ru.sttplatform.gateway.session.SessionManager$Active");
         var constructor = activeClass.getDeclaredConstructor(String.class);
         constructor.setAccessible(true);
@@ -224,7 +224,7 @@ class ChannelAudioTest {
     void capture_loss_stops_the_interview_without_authorizing_diarization_fallback() throws Exception {
         var registry = mock(SessionRegistry.class);
         var manager = new SessionManager(registry, new GatewayProperties(null, null, null),
-                mock(WhisperClient.class), mock(IntegrationProperties.class));
+                mock(NemotronAsrClient.class), mock(IntegrationProperties.class));
         Class<?> activeClass = Class.forName("ru.sttplatform.gateway.session.SessionManager$Active");
         var constructor = activeClass.getDeclaredConstructor(String.class);
         constructor.setAccessible(true);
@@ -255,7 +255,7 @@ class ChannelAudioTest {
              var analytics = new ru.sttplatform.testsupport.MiniWsServer()) {
             var manager = new SessionManager(mock(SessionRegistry.class),
                     new GatewayProperties(stt.httpUrl(), analytics.httpUrl(), root.toString()),
-                    mock(WhisperClient.class), new IntegrationProperties(null, null));
+                    mock(NemotronAsrClient.class), new IntegrationProperties(null, null));
             ReflectionTestUtils.setField(manager, "deferredFinalReport", true);
             try {
                 manager.startTest("", false);

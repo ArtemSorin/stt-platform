@@ -91,6 +91,7 @@ public final class LiveInterview {
     private Timing timing = Timing.defaults();
     private Transcriber transcriber;
     private long pendingWaitMs = 25_000;
+    private long finalScoringBudgetMs = -1;
     private boolean awaitExternalRefinement;
     private final Map<Integer, InterviewSession.AttemptRef> answerRefs = new ConcurrentHashMap<>();
     private final Set<Integer> pendingRefinements = ConcurrentHashMap.newKeySet();
@@ -132,6 +133,9 @@ public final class LiveInterview {
     private boolean finalReportRequested;
     private boolean finalizationPrepared;
     private boolean finalUsesVosk;
+    private boolean finalUsesNemotron;
+    private boolean finalUsesNemotronHybrid;
+    private boolean finalUsesNemotronStream;
     private boolean finalUsesMixed;
     private volatile boolean finalScoringIncomplete;
     private boolean finalTranscriptIncomplete;
@@ -203,6 +207,11 @@ public final class LiveInterview {
     public void setRefinementWait(long waitMs) {
         this.pendingWaitMs = Math.max(0, waitMs);
         this.awaitExternalRefinement = waitMs > 0;
+    }
+
+    /** Ограничивает общее время оценки итогового текста, отдельно от ожидания live-уточнений. */
+    public void setFinalScoringBudget(long budgetMs) {
+        this.finalScoringBudgetMs = Math.max(0, budgetMs);
     }
 
     /** Откладывает построение отчёта до команды окончания итоговой обработки.
@@ -499,13 +508,10 @@ public final class LiveInterview {
         finished = true;
         phase = Phase.IDLE;
         finalReportRequested = true;
+        answerVersion++; // Не принимать незавершённые live-оценки после начала итогового этапа.
         interview.clearRealtimeVerdicts();
-        for (var entry : answerRefs.entrySet()) {
-            if (!interview.hasAnswerText(entry.getValue())) continue;
-            startScoring(entry.getValue(), entry.getKey());
-            startFollowUpScoring(entry.getValue(), entry.getKey());
-        }
-        sendReport();
+        scoreFinalAnswers();
+        publishReport();
     }
 
     /** Отменяет отложенные подсказки при разрыве соединения. */
@@ -521,10 +527,14 @@ public final class LiveInterview {
         if (!deferredFinalReport || !finalizationPrepared || finalReportRequested)
             throw new IllegalStateException("Источник итогового текста сейчас не принимается");
         if (!"whisper".equals(source) && !"vosk".equals(source) && !"mixed".equals(source)
-                && !"vosk_fallback".equals(source))
+                && !"vosk_fallback".equals(source) && !"nemotron_stream_fallback".equals(source)
+                && !"nemotron_batch".equals(source) && !"nemotron_hybrid".equals(source) && !"nemotron_stream".equals(source))
             throw new IllegalArgumentException("Неизвестный источник итогового текста");
         if ("vosk".equals(source) || "vosk_fallback".equals(source)) finalUsesVosk = true;
         if ("mixed".equals(source)) finalUsesMixed = true;
+        if ("nemotron_batch".equals(source)) finalUsesNemotron = true;
+        if ("nemotron_hybrid".equals(source)) finalUsesNemotronHybrid = true;
+        if ("nemotron_stream".equals(source) || "nemotron_stream_fallback".equals(source)) finalUsesNemotronStream = true;
     }
 
     /** Закрывает live-этап и подтверждает, что аналитика готова принять итоговые ответы. */
@@ -570,15 +580,19 @@ public final class LiveInterview {
         InterviewSession.AttemptRef ref = answerRefs.get(id);
         if (!interview.matchesAnswer(ref, questionId, followUpId))
             throw new IllegalArgumentException("Ответ не соответствует заданному вопросу");
-        if (!"whisper".equals(source) && !"vosk".equals(source) && !"mixed".equals(source))
+        if (!"whisper".equals(source) && !"vosk".equals(source) && !"mixed".equals(source)
+                && !"nemotron_batch".equals(source) && !"nemotron_hybrid".equals(source) && !"nemotron_stream".equals(source))
             throw new IllegalArgumentException("Неизвестный источник ответа");
         if (text == null || text.length() > 12000) throw new IllegalArgumentException("Недопустимый размер ответа");
         if (!finalAnswerIds.add(id)) throw new IllegalArgumentException("Итоговый ответ уже получен");
         if ("vosk".equals(source)) finalUsesVosk = true;
         if ("mixed".equals(source)) finalUsesMixed = true;
+        if ("nemotron_batch".equals(source)) finalUsesNemotron = true;
+        if ("nemotron_hybrid".equals(source)) finalUsesNemotronHybrid = true;
+        if ("nemotron_stream".equals(source) || "nemotron_stream_fallback".equals(source)) finalUsesNemotronStream = true;
         finalTranscriptIncomplete |= transcriptIncomplete;
         interview.replaceFinalAnswer(ref, normalizer.normalize(text, false), normalizer.normalize(text, true),
-                !"vosk".equals(source), transcriptIncomplete);
+                !"vosk".equals(source) && !"nemotron_stream".equals(source), transcriptIncomplete);
     }
 
     /** Применяет позднюю расшифровку Whisper к тому же ответу, который уже оценён.
@@ -795,31 +809,55 @@ public final class LiveInterview {
         }
     }
 
-    private void startFollowUpScoring(InterviewSession.AttemptRef ref, int answerId) {
-        if (interview.missingFollowUpReference(ref)) {
-            finalReferencesMissing = true;
-            return;
+    private record FinalScoreTask(int answerId, InterviewSession.AttemptRef ref, JudgeInput input, boolean followUp) {}
+
+    private void scoreFinalAnswers() {
+        long budget = finalScoringBudgetMs < 0 ? pendingWaitMs : finalScoringBudgetMs;
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budget);
+        var tasks = new java.util.ArrayList<FinalScoreTask>();
+        var followUps = new java.util.ArrayList<FinalScoreTask>();
+        for (var entry : new java.util.TreeMap<>(answerRefs).entrySet()) {
+            var ref = entry.getValue();
+            if (!interview.hasAnswerText(ref)) continue;
+            tasks.add(new FinalScoreTask(entry.getKey(), ref, interview.judgeInput(ref), false));
+            if (interview.missingFollowUpReference(ref)) {
+                finalReferencesMissing = true;
+            } else {
+                var input = interview.followUpJudgeInput(ref);
+                if (input != null && !input.turns().get(0).answer().isBlank())
+                    followUps.add(new FinalScoreTask(entry.getKey(), ref, input, true));
+            }
         }
-        var input = interview.followUpJudgeInput(ref);
-        if (input == null || input.turns().get(0).answer().isBlank()) return;
-        if (judge == null || !judge.ready()) {
-            finalScoringIncomplete = true;
-            return;
-        }
-        final int version = answerVersion;
-        try {
-            var f = judge.score(input).thenAccept(v -> {
-                if (version == answerVersion) interview.applyFollowUpScoring(ref, v);
-            }).exceptionally(e -> {
+        // The sidecar only executes one generation at a time. Dispatch the next request
+        // after the preceding one completes so its HTTP timeout is not spent in this report's queue.
+        tasks.addAll(followUps);
+        for (var task : tasks) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0 || judge == null || !judge.ready()) {
                 finalScoringIncomplete = true;
-                out.send(Map.of("type", "judge_error", "answerId", answerId,
-                        "message", String.valueOf(e.getCause() == null ? e : e.getCause())));
-                return null;
-            });
-            pending.add(f);
-        } catch (RuntimeException e) {
-            finalScoringIncomplete = true;
-            out.send(Map.of("type", "judge_error", "answerId", answerId, "message", String.valueOf(e.getMessage())));
+                break;
+            }
+            try {
+                Verdict verdict = judge.score(task.input()).get(remaining, TimeUnit.NANOSECONDS);
+                if (verdict == null || !verdict.hasFacts() || !"frida".equalsIgnoreCase(verdict.source())) {
+                    finalScoringIncomplete = true;
+                    continue;
+                }
+                if (task.followUp()) interview.applyFollowUpScoring(task.ref(), verdict);
+                else interview.applyScoring(task.ref(), verdict);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                finalScoringIncomplete = true;
+                break;
+            } catch (java.util.concurrent.TimeoutException error) {
+                // Shared judge futures are not cancelled: no callback here can mutate a published report.
+                finalScoringIncomplete = true;
+                break;
+            } catch (java.util.concurrent.ExecutionException | RuntimeException error) {
+                finalScoringIncomplete = true;
+                out.send(Map.of("type", "judge_error", "answerId", task.answerId(),
+                        "message", String.valueOf(error.getCause() == null ? error : error.getCause())));
+            }
         }
     }
 
@@ -984,16 +1022,17 @@ public final class LiveInterview {
             try {
                 CompletableFuture.allOf(pending.toArray(new CompletableFuture<?>[0])).get(pendingWaitMs, TimeUnit.MILLISECONDS);
             } catch (Exception ignored) {
-                if (deferredFinalReport) {
-                    finalScoringIncomplete = true;
-                    answerVersion++; // Поздний результат не должен менять уже опубликованный отчёт.
-                }
+                // Live reports keep their historical wait and existing scoring callbacks.
             }
         }
+        publishReport();
+    }
+
+    private void publishReport() {
         Map<String, String> reportSettings = new LinkedHashMap<>(settings);
-        if (deferredFinalReport) reportSettings.put("Источник итогового текста", finalUsesVosk ? "Vosk — резервная оценка" : finalUsesMixed ? "Основная транскрипция с резервными участками Vosk" : "Whisper");
+        if (deferredFinalReport) reportSettings.put("Источник итогового текста", finalUsesNemotronStream ? "Nemotron ASR: потоковый резерв" : finalUsesVosk ? "Резервная транскрипция из архива" : finalUsesMixed ? "Итоговая транскрипция с резервными участками" : finalUsesNemotronHybrid ? "Nemotron ASR: системный звук из потока, микрофон из записи" : finalUsesNemotron ? "Nemotron ASR: полный проход" : "Итоговая транскрипция");
         if (deferredFinalReport && finalScoringIncomplete)
-            reportSettings.put("Состояние оценки FRIDA", "Неполная оценка; используются резервные правила");
+            reportSettings.put("Состояние оценки FRIDA", "Неполная оценка; резервные правила применяются только при достаточных данных");
         if (deferredFinalReport && finalReferencesMissing)
             reportSettings.put("Эталоны уточнений", "Отсутствуют; отдельная оценка некоторых уточнений недоступна");
         if (deferredFinalReport && finalTranscriptIncomplete)
@@ -1002,7 +1041,7 @@ public final class LiveInterview {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("type", "report");
         if (deferredFinalReport) {
-            m.put("transcriptSource", finalUsesVosk ? "vosk_fallback" : finalUsesMixed ? "mixed" : "whisper");
+            m.put("transcriptSource", finalUsesNemotronStream ? "nemotron_stream_fallback" : finalUsesVosk ? "vosk_fallback" : finalUsesMixed ? "mixed" : finalUsesNemotronHybrid ? "nemotron_hybrid" : finalUsesNemotron ? "nemotron_batch" : "whisper");
             m.put("scoringIncomplete", finalScoringIncomplete);
             m.put("transcriptIncomplete", finalTranscriptIncomplete);
             m.put("referencesMissing", finalReferencesMissing);

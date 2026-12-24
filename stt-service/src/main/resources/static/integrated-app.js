@@ -133,7 +133,7 @@ window.onArchiveResult = async (id, data) => {
   } finally { if (archivedReportLoading === id) archivedReportLoading = ''; }
 };
 function reportIsIncomplete(value) {
-  return value.transcriptSource === 'vosk_fallback' || value.transcriptSource === 'mixed'
+  return ['nemotron_stream_fallback', 'vosk_fallback'].includes(value.transcriptSource) || value.transcriptSource === 'mixed'
     || value.scoringIncomplete || value.transcriptIncomplete || value.referencesMissing;
 }
 function questionKey(q) { return [q.number, q.followUpNumber, q.text].join('|'); }
@@ -186,7 +186,7 @@ function render(status) {
   renderTranscript(integration, phase);
   const archiveValue = archivedReportSession === status.session_id ? archivedReport : null;
   const reportIncomplete = archiveValue ? reportIsIncomplete(archiveValue) : Boolean(
-    ['vosk_fallback', 'mixed'].includes(integration.report_transcript_source)
+    ['nemotron_stream_fallback', 'vosk_fallback', 'mixed'].includes(integration.report_transcript_source)
     || integration.report_scoring_incomplete || integration.report_transcript_incomplete || integration.report_references_missing);
   renderFinalReport(archiveValue?.report || integration.report,
     archiveValue ? {url:'/api/interviews/' + encodeURIComponent(status.session_id) + '/artifacts/report_xlsx'} : integration.excel, phase, reportIncomplete);

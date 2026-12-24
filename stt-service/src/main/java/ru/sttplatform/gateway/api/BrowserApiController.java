@@ -100,7 +100,7 @@ public class BrowserApiController {
     public Map<String, Object> startTest(HttpServletRequest request) throws IOException {
         checkOrigin(request);
         var body = Json.MAPPER.readTree(request.getInputStream());
-        return sessions.startTest(body.path("candidate").asText(""), body.path("whisperEnabled").asBoolean(false));
+        return sessions.startTest(body.path("candidate").asText(""), body.path("nemotronAsrEnabled").asBoolean(body.path("whisperEnabled").asBoolean(false)));
     }
 
     /**

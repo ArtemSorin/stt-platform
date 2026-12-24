@@ -55,6 +55,41 @@ class TranscriptStoreTest {
         assertEquals(plain, Files.readString(restored.find(id, "transcript.md")));
     }
 
+    private Map<String, Object> batchWord(double start, String text) {
+        var row = new java.util.HashMap<>(word(start, start + .25, "Кандидат", text, "final"));
+        row.put("model", "nemotron_batch");
+        return row;
+    }
+
+    @Test void formatsOnlyUnpunctuatedRussianBatchTurnsWithoutChangingWordsOrTimes() throws Exception {
+        var store = new TranscriptStore(new GatewayProperties(null, null, root.toString()));
+        String id = UUID.randomUUID().toString();
+        Path session = Files.createDirectory(root.resolve("nemotron-style"));
+        var first = batchWord(1, "это");
+        store.publish(session, id, List.of(first, batchWord(1.4, "HTTP"),
+                batchWord(4, "как, например?"), batchWord(7, "да…"), batchWord(10, "пауза —"),
+                batchWord(13, "Java"), batchWord(16, "слово,"),
+                batchWord(19, "да"), word(19.4, 19.65, "Кандидат", "резерв", "final"),
+                batchWord(22, "вопрос"), batchWord(22.4, "?"),
+                batchWord(25, "ещё;"), batchWord(28, "пример (")));
+        String plain = Files.readString(store.find(id, "transcript.md"));
+        assertEquals("""
+                Кандидат: Это HTTP.
+                Кандидат: как, например?
+                Кандидат: да…
+                Кандидат: пауза —
+                Кандидат: Java
+                Кандидат: слово,
+                Кандидат: да резерв
+                Кандидат: вопрос?
+                Кандидат: ещё;
+                Кандидат: пример (
+                """, plain);
+        assertTrue(Files.readString(store.find(id, "transcript-timed.md"))
+                .contains("[00:00:01.000–00:00:01.650] Кандидат: Это HTTP."));
+        assertEquals("это", first.get("word"));
+    }
+
     @Test void invalidWordDoesNotPublishMarker() throws Exception {
         var store = new TranscriptStore(new GatewayProperties(null, null, root.toString()));
         String id = UUID.randomUUID().toString();

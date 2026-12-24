@@ -24,7 +24,7 @@ import java.util.List;
  *
  * @version 1.0.0
  */
-public final class NemotronStream implements AutoCloseable {
+public final class NemotronStream implements DiarizationStream {
     /**
      * Представление конфигурации C API; порядок полей должен совпадать с ABI.
      *
@@ -207,10 +207,11 @@ public final class NemotronStream implements AutoCloseable {
      * @param dll путь к нативной библиотеке Nemotron
      * @param gguf путь к файлу модели GGUF
      * @param preset профиль обработки модели
+     * @param gpu индекс Vulkan-устройства или -1 для CPU
      * @throws IllegalArgumentException если библиотека или модель отсутствует либо JVM не 64-битная
      * @throws IllegalStateException если не удалось создать модель или открыть поток
      */
-    public NemotronStream(Path dll, Path gguf, String preset) {
+    public NemotronStream(Path dll, Path gguf, String preset, int gpu) {
         if (!Files.isRegularFile(dll) || !Files.isRegularFile(gguf))
             throw new IllegalArgumentException("Не найдены библиотека Nemotron или GGUF: " + dll + ", " + gguf);
         if (Native.POINTER_SIZE != 8) throw new IllegalArgumentException("Нужна 64-битная Java.");
@@ -225,7 +226,7 @@ public final class NemotronStream implements AutoCloseable {
         Memory presetName = utf8(preset);
         cfg.size = cfg.size();
         cfg.modelPath = modelName;
-        cfg.gpu = -1;
+        cfg.gpu = gpu;
         cfg.preset = presetName;
         cfg.write();
         Memory modelRef = new Memory(Native.POINTER_SIZE);

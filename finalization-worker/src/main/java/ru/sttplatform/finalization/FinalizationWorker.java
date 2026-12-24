@@ -10,9 +10,9 @@ import org.springframework.boot.ApplicationRunner;
 import org.springframework.stereotype.Component;
 import ru.sttplatform.common.json.Json;
 import ru.sttplatform.gateway.config.GatewayProperties;
-import ru.sttplatform.stt.config.WhisperProperties;
+import ru.sttplatform.stt.config.NemotronAsrProperties;
 import ru.sttplatform.stt.transcript.TranscriptStore;
-import ru.sttplatform.stt.whisper.WhisperClient;
+import ru.sttplatform.stt.nemotron.NemotronAsrClient;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.sync.RequestBody;
@@ -50,7 +50,7 @@ public final class FinalizationWorker implements ApplicationRunner, AutoCloseabl
     private final URI analytics;
     private final String token, bucket;
     private final S3Client s3;
-    private final WhisperClient whisper;
+    private final NemotronAsrClient whisper;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
     private final AtomicBoolean stopping = new AtomicBoolean();
     private Thread worker;
@@ -61,13 +61,13 @@ public final class FinalizationWorker implements ApplicationRunner, AutoCloseabl
                               @Value("${archive.s3.bucket}") String bucket,
                               @Value("${archive.s3.access-key}") String access,
                               @Value("${archive.s3.secret-key}") String secret,
-                              @Value("${whisper.url}") String whisperUrl) {
+                              @Value("${NEMOTRON_ASR_URL:http://127.0.0.1:9000}") String whisperUrl) {
         if (token.length() < 32 || bucket.isBlank() || access.isBlank() || secret.isBlank() || whisperUrl.isBlank())
             throw new IllegalArgumentException("Не настроены параметры обработчика");
         this.analytics = URI.create(analytics); this.token = token; this.bucket = bucket;
         this.s3 = S3Client.builder().endpointOverride(URI.create(endpoint)).region(Region.US_EAST_1)
                 .forcePathStyle(true).credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(access, secret))).build();
-        this.whisper = new WhisperClient(new WhisperProperties(whisperUrl, false, null, null, null, null, null, null, null));
+        this.whisper = new NemotronAsrClient(new NemotronAsrProperties(whisperUrl));
     }
 
     @Override public void run(ApplicationArguments args) {

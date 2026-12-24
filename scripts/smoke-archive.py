@@ -158,7 +158,7 @@ def main():
                 output = subprocess.check_output(["docker", "exec", args.container, "sh", "-c", command], text=True, encoding="utf-8")
                 events = [json.loads(line) for line in output.splitlines()]
                 if not any(event.get("text", "").strip() for event in events):
-                    raise RuntimeError("Vosk не распознал речь")
+                    raise RuntimeError("Nemotron ASR не распознал речь")
                 command = "cat /data/diarization/*" + session[:8] + "*/segments.json"
                 segments = json.loads(subprocess.check_output(
                     ["docker", "exec", args.container, "sh", "-c", command], text=True, encoding="utf-8"))

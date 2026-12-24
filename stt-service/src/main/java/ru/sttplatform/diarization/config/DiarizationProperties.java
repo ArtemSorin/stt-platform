@@ -21,15 +21,25 @@ import java.nio.file.Path;
 @ConfigurationProperties(prefix = "diarization")
 public record DiarizationProperties(String nemoLib, String nemoModel, String speakerModel, String outputDir,
                                     String preset, Integer numThreads, Integer queueChunks,
-                                    Double threshold, Double settleSeconds) {
+                                    Double threshold, Double settleSeconds, Integer nemotronGpu, String remoteUrl, String remoteToken) {
+    @org.springframework.boot.context.properties.bind.ConstructorBinding
     public DiarizationProperties {
+        remoteUrl = remoteUrl == null ? "" : remoteUrl.strip();
+        remoteToken = remoteToken == null ? "" : remoteToken.strip();
         if (preset == null || preset.isBlank()) preset = "v3-streaming";
+        if (nemotronGpu == null) nemotronGpu = -1;
+        if (nemotronGpu < -1) throw new IllegalArgumentException("diarization.nemotron-gpu must be -1 or a device index");
         if (numThreads == null) numThreads = 4;
         if (queueChunks == null) queueChunks = 320;
         if (threshold == null) threshold = .60;
         if (settleSeconds == null) settleSeconds = .64;
         if (numThreads < 1 || queueChunks < 1 || settleSeconds < 0)
             throw new IllegalArgumentException("Проверьте diarization.num-threads, queue-chunks и settle-seconds.");
+    }
+
+    public DiarizationProperties(String nemoLib, String nemoModel, String speakerModel, String outputDir,
+                                 String preset, Integer numThreads, Integer queueChunks, Double threshold, Double settleSeconds) {
+        this(nemoLib, nemoModel, speakerModel, outputDir, preset, numThreads, queueChunks, threshold, settleSeconds, -1, "", "");
     }
 
     /**

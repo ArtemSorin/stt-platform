@@ -12,8 +12,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class FinalTranscriptBuilderTest {
     @TempDir Path directory;
 
-    private PostInterviewWhisper.Word word(int channel, String text, double start, double end) {
-        return new PostInterviewWhisper.Word(channel, text, Math.round(start * 16_000), Math.round(end * 16_000), 0, .9);
+    private PostInterviewAsr.Word word(int channel, String text, double start, double end) {
+        return new PostInterviewAsr.Word(channel, text, Math.round(start * 16_000), Math.round(end * 16_000), 0, .9);
     }
 
     @Test void assignsStableRemoteInterviewersCandidateAndUnknownWithoutMixingChannels() throws Exception {
@@ -29,7 +29,7 @@ class FinalTranscriptBuilderTest {
                     word(1, "местный", 1.2, 1.5)), spans, false);
             assertEquals(List.of("Интервьюер 2", "Кандидат", "Интервьюер 3", "Интервьюер 2", "Не определено", "Интервьюер 1"),
                     result.stream().map(row -> row.get("role")).toList());
-            assertTrue(result.stream().allMatch(row -> "whisper".equals(row.get("model"))));
+            assertTrue(result.stream().allMatch(row -> "nemotron_batch".equals(row.get("model"))));
         }
     }
 
@@ -43,7 +43,7 @@ class FinalTranscriptBuilderTest {
         }
         try (var audio = new InterviewAudioSpool(directory, "session", true)) {
             audio.append(0, system, microphone); audio.seal(16_000);
-            List<PostInterviewWhisper.Word> words = new ArrayList<>();
+            List<PostInterviewAsr.Word> words = new ArrayList<>();
             for (int channel = 0; channel < 2; channel++) {
                 words.add(word(channel, "один", 0, .3));
                 words.add(word(channel, "два", .3, .6));
@@ -67,7 +67,7 @@ class FinalTranscriptBuilderTest {
         }
         try (var audio = new InterviewAudioSpool(directory, "overlap", true)) {
             audio.append(0, system, microphone); audio.seal(16_000);
-            List<PostInterviewWhisper.Word> words = new ArrayList<>();
+            List<PostInterviewAsr.Word> words = new ArrayList<>();
             for (int channel = 0; channel < 2; channel++) {
                 words.add(word(channel, "один", 0, .3));
                 words.add(word(channel, "два", .3, .6));
@@ -90,4 +90,22 @@ class FinalTranscriptBuilderTest {
             assertEquals("fallback", result.get(0).get("role_status"));
         }
     }
+    @Test void confirmed_same_speaker_conflicts_stay_unknown_but_microscopic_boundary_jitter_does_not() throws Exception {
+        try (var audio = new InterviewAudioSpool(directory, "role-conflicts", true)) {
+            audio.append(0, new byte[32_000], new byte[32_000]); audio.seal(16_000);
+            var spans = List.of(
+                    new FinalTranscriptBuilder.SpeakerSpan(1600, 4800, "Кандидат", "one"),
+                    new FinalTranscriptBuilder.SpeakerSpan(1600, 4800, "Интервьюер 2", "one"),
+                    new FinalTranscriptBuilder.SpeakerSpan(4800, 8000, null, null),
+                    new FinalTranscriptBuilder.SpeakerSpan(8000, 11_150, "Кандидат", "two"),
+                    new FinalTranscriptBuilder.SpeakerSpan(11_150, 12_800, "Интервьюер 2", "two"));
+            var result = new FinalTranscriptBuilder().build(audio, List.of(word(0, "conflict", .1, .3),
+                    word(0, "null", .3, .5), word(0, "boundary", .5, .7)), spans, false);
+            assertEquals("unknown", result.get(0).get("role_status"));
+            assertEquals("unknown", result.get(1).get("role_status"));
+            assertEquals("Кандидат", result.get(2).get("role"));
+            assertEquals("confirmed", result.get(2).get("role_status"));
+        }
+    }
+
 }

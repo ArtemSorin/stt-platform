@@ -6,7 +6,7 @@ import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
 import org.springframework.scheduling.annotation.EnableScheduling;
 
 /**
- * Микросервис распознавания речи: потоковый Vosk и второй проход Whisper.
+ * Микросервис распознавания речи: Nemotron ASR в реальном времени и на полной записи.
  *
  * @version 1.0.0
  */

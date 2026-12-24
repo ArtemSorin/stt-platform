@@ -16,7 +16,7 @@ import ru.sttplatform.analytics.web.InterviewWebSocketHandler;
 import ru.sttplatform.common.json.Json;
 import ru.sttplatform.gateway.session.Orchestrator;
 import ru.sttplatform.stt.integration.IntegrationProperties;
-import ru.sttplatform.stt.whisper.WhisperClient;
+import ru.sttplatform.stt.nemotron.NemotronAsrClient;
 import ru.sttplatform.testsupport.MiniWsServer;
 
 import java.nio.file.Path;
@@ -57,8 +57,8 @@ class RealAnalyticsFinalizationTest {
                     handler.handleMessage(ws, new TextMessage(text));
                 } catch (Exception error) { throw new IllegalStateException(error); }
             };
-            WhisperClient whisper = mock(WhisperClient.class);
-            when(whisper.post(anyString(), any())).thenReturn(new WhisperClient.Reply(200,
+            NemotronAsrClient whisper = mock(NemotronAsrClient.class);
+            when(whisper.post(anyString(), any())).thenReturn(new NemotronAsrClient.Reply(200,
                     "{\"words\":[{\"word\":\"финальный\",\"start\":0.2,\"end\":0.4}]}"));
             try (var orchestrator = new Orchestrator(directory.resolve("out"), stt.httpUrl(), analytics.httpUrl(),
                     "s", true, new IntegrationProperties(null, null), whisper, true, "", false,
@@ -110,7 +110,7 @@ class RealAnalyticsFinalizationTest {
                     String score = cellText(zip, "xl/worksheets/sheet2.xml", "F" + row);
                     String comment = cellText(zip, "xl/worksheets/sheet2.xml", "I" + row);
                     assertTrue(summary.contains("Ответов получено: 1 из 50"), summary);
-                    assertTrue(summary.contains(gap ? "Основная транскрипция с резервными участками Vosk" : "Whisper"), summary);
+                    assertTrue(summary.contains(gap ? "Итоговая транскрипция с резервными участками" : "Nemotron ASR: полный проход"), summary);
                     assertEquals("", score, "однословный ответ не даёт достаточных оснований для оценки");
                     assertTrue(comment.contains("Недостаточно данных"), comment);
                 }

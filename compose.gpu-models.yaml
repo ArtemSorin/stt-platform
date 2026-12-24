@@ -1,0 +1,33 @@
+services:
+  nemotron-asr:
+    build:
+      context: stt-service/nemotron-asr
+      target: amd
+    group_add: ["${NEMOTRON_AMD_RENDER_GID:?Use scripts/start-gpu-models.sh}"]
+    devices: ["${NEMOTRON_AMD_RENDER_NODE:?Use scripts/start-gpu-models.sh}:${NEMOTRON_AMD_RENDER_NODE}:rw"]
+    environment:
+      NEMOTRON_ASR_DEVICE: vulkan
+      NEMOTRON_ASR_THREADS: ${NEMOTRON_ASR_THREADS:-4}
+      NEMOTRON_ASR_LANGUAGE: ${NEMOTRON_ASR_LANGUAGE:-ru-RU}
+      NEMOTRON_AMD_RENDER_NODE: ${NEMOTRON_AMD_RENDER_NODE}
+      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/radeon_icd.json
+    ports:
+      - "${NEMOTRON_GPU_NETBIRD_IP:?Use scripts/start-gpu-models.sh}:9000:9000"
+    volumes:
+      - nemotron-asr-models:/models
+  nemotron-diar:
+    build:
+      context: .
+      dockerfile: stt-service/nemotron-diar/Dockerfile
+    group_add: ["${NEMOTRON_AMD_RENDER_GID}"]
+    devices: ["${NEMOTRON_AMD_RENDER_NODE}:${NEMOTRON_AMD_RENDER_NODE}:rw"]
+    environment:
+      NEMOTRON_DIAR_TOKEN: ${NEMOTRON_DIAR_TOKEN:?Set the shared diarization token}
+      NEMOTRON_DIAR_PRESET: ${NEMOTRON_DIAR_PRESET:-v3-streaming}
+      NEMOTRON_DIAR_DEVICE: vulkan
+      NEMOTRON_AMD_RENDER_NODE: ${NEMOTRON_AMD_RENDER_NODE}
+      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/radeon_icd.json
+    ports:
+      - "${NEMOTRON_GPU_NETBIRD_IP}:9002:9002"
+volumes:
+  nemotron-asr-models:

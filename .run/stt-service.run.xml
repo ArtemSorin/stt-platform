@@ -7,10 +7,7 @@
     <option name="VM_PARAMETERS" value="-Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 -Xmx2g" />
     <option name="WORKING_DIRECTORY" value="file://$PROJECT_DIR$" />
     <envs>
-      <env name="WHISPER_AUTOSTART" value="true" />
-      <env name="WHISPER_URL" value="http://127.0.0.1:9000" />
-      <env name="WHISPER_PYTHON" value="$PROJECT_DIR$/.venv-whisper/Scripts/python.exe" />
-      <env name="WHISPER_SCRIPT" value="$PROJECT_DIR$/stt-service/whisper/whisper_server.py" />
+      <env name="NEMOTRON_ASR_URL" value="http://127.0.0.1:9000" />
       <env name="PYTHONUTF8" value="1" />
     </envs>
     <method v="2">

@@ -40,9 +40,14 @@ public final class FinalTranscriptBuilder {
      * @return слова с ролями и идентификаторами говорящих
      * @throws IOException при ошибке чтения аудио для проверки эха
      */
-    public List<Map<String, Object>> build(InterviewAudioSpool source, List<PostInterviewWhisper.Word> words,
+    public List<Map<String, Object>> build(InterviewAudioSpool source, List<PostInterviewAsr.Word> words,
                                            List<SpeakerSpan> spans, boolean testMode) throws IOException {
-        List<SpeakerSpan> ordered = spans.stream().sorted(Comparator.comparingLong(SpeakerSpan::start)).toList();
+        List<SpeakerSpan> ordered = spans.stream().filter(java.util.Objects::nonNull)
+                .filter(span -> span.start() >= 0 && span.end() > span.start())
+                .map(span -> new SpeakerSpan(span.start(), span.end(),
+                        span.role() == null || span.role().isBlank() ? "Не определено" : span.role(),
+                        span.speaker() == null || span.speaker().isBlank() ? "unknown" : span.speaker(), span.fallback()))
+                .sorted(Comparator.comparingLong(SpeakerSpan::start)).toList();
         long[] maxEnds = new long[ordered.size()];
         for (int i = 0; i < ordered.size(); i++)
             maxEnds[i] = Math.max(i == 0 ? 0 : maxEnds[i - 1], ordered.get(i).end());
@@ -51,9 +56,9 @@ public final class FinalTranscriptBuilder {
             if (span.role().startsWith("Интервьюер") && !interviewers.containsKey(span.speaker()))
                 interviewers.put(span.speaker(), "Интервьюер " + (interviewers.size() + (source.channels() == 2 ? 2 : 1)));
         }
-        Set<PostInterviewWhisper.Word> echoes = source.channels() == 2 ? echoWords(source, words) : Set.of();
+        Set<PostInterviewAsr.Word> echoes = source.channels() == 2 ? echoWords(source, words) : Set.of();
         List<Map<String, Object>> result = new ArrayList<>();
-        for (PostInterviewWhisper.Word word : words) {
+        for (PostInterviewAsr.Word word : words) {
             if (echoes.contains(word)) continue;
             String role, speaker;
             boolean fallback = false;
@@ -72,8 +77,10 @@ public final class FinalTranscriptBuilder {
                 for (int index = low; index < ordered.size() && ordered.get(index).start() < word.end(); index++) {
                     SpeakerSpan span = ordered.get(index);
                     long overlap = Math.max(0, Math.min(word.end(), span.end()) - Math.max(word.start(), span.start()));
-                    if (overlap > overlaps.getOrDefault(span.speaker(), 0L)) {
-                        overlaps.put(span.speaker(), overlap); perSpeaker.put(span.speaker(), span);
+                    String key = span.speaker() + "\n" + (span.role().startsWith("Интервьюер")
+                            ? "Интервьюер" : span.role());
+                    if (overlap > overlaps.getOrDefault(key, 0L)) {
+                        overlaps.put(key, overlap); perSpeaker.put(key, span);
                     }
                 }
                 for (var entry : overlaps.entrySet()) {
@@ -92,24 +99,24 @@ public final class FinalTranscriptBuilder {
                     fallback = bestSpan.fallback();
                 }
             }
-            result.add(Json.map("word", word.text(), "word_id", "whisper:full:" + word.channel() + ":" + result.size(),
+            result.add(Json.map("word", word.text(), "word_id", "nemotron_batch:full:" + word.channel() + ":" + result.size(),
                     "start", Json.round(word.start() / (double) RATE, 3), "end", Json.round(word.end() / (double) RATE, 3),
                     "role", role, "role_status", "Не определено".equals(role) ? "unknown" : fallback ? "fallback" : "confirmed",
                     "source", testMode ? "test" : word.channel() == 0 ? "system" : "microphone",
-                    "speaker_id", speaker, "model", "whisper", "status", "final", "confidence", word.confidence()));
+                    "speaker_id", speaker, "model", word.chunk() == PostInterviewAsr.HYBRID_STREAM_CHUNK ? "nemotron_stream" : "nemotron_batch", "status", "final", "confidence", word.confidence()));
         }
         return result;
     }
 
-    private static Set<PostInterviewWhisper.Word> echoWords(InterviewAudioSpool audio, List<PostInterviewWhisper.Word> words) throws IOException {
-        List<PostInterviewWhisper.Word> system = words.stream().filter(w -> w.channel() == 0)
-                .sorted(Comparator.comparingLong(PostInterviewWhisper.Word::start)).toList();
-        List<PostInterviewWhisper.Word> mic = words.stream().filter(w -> w.channel() == 1)
-                .sorted(Comparator.comparingLong(PostInterviewWhisper.Word::start)).toList();
-        Set<PostInterviewWhisper.Word> remove = new HashSet<>();
+    private static Set<PostInterviewAsr.Word> echoWords(InterviewAudioSpool audio, List<PostInterviewAsr.Word> words) throws IOException {
+        List<PostInterviewAsr.Word> system = words.stream().filter(w -> w.channel() == 0)
+                .sorted(Comparator.comparingLong(PostInterviewAsr.Word::start)).toList();
+        List<PostInterviewAsr.Word> mic = words.stream().filter(w -> w.channel() == 1)
+                .sorted(Comparator.comparingLong(PostInterviewAsr.Word::start)).toList();
+        Set<PostInterviewAsr.Word> remove = new HashSet<>();
         int i = 0, j = 0;
         while (i < system.size() && j < mic.size()) {
-            PostInterviewWhisper.Word a = system.get(i), b = mic.get(j);
+            PostInterviewAsr.Word a = system.get(i), b = mic.get(j);
             if (Math.abs(a.start() - b.start()) <= RATE * 15L / 100 && same(a.text(), b.text())) {
                 int count = 0;
                 while (i + count < system.size() && j + count < mic.size()) {

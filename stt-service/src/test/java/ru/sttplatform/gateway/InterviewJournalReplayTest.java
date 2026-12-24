@@ -104,6 +104,32 @@ class InterviewJournalReplayTest {
         assertTrue(answers.stream().allMatch(answer -> answer.warnings().isEmpty()));
     }
 
+
+    @Test void skipped_questions_keep_their_rows_but_do_not_inherit_words_from_the_recording(@TempDir Path dir) throws Exception {
+        Path path = dir.resolve("demo.jsonl");
+        try (var journal = new InterviewEventJournal(path, "demo", 32)) {
+            for (int attempt = 1; attempt <= 3; attempt++) {
+                Map<String, Object> context = Map.of("attemptId", attempt, "questionId", "Q" + attempt);
+                journal.append("ready", (attempt - 1) * 100L, context);
+                long end = attempt * 100L - 10;
+                if (attempt < 3) journal.append("skip", end, context);
+                journal.append("decision", end,
+                        Map.of("attemptId", attempt, "questionId", "Q" + attempt, "answerId", attempt));
+            }
+            journal.append("journal_complete", 300, Map.of("attemptId", 3));
+        }
+        var replay = new InterviewJournalReplay();
+        assertEquals(java.util.List.of("Q1", "Q2", "Q3"), replay.readAskedQuestions(path, "demo", 300)
+                .stream().map(InterviewJournalReplay.AskedQuestion::questionId).toList());
+        var transcript = java.util.List.of(
+                new FinalAnswerAssembler.Word("first", 15, 25, "Кандидат", "system", "nemotron_batch"),
+                new FinalAnswerAssembler.Word("second", 115, 125, "Кандидат", "system", "nemotron_batch"),
+                new FinalAnswerAssembler.Word("third", 215, 225, "Кандидат", "system", "nemotron_batch"));
+        var answers = new FinalAnswerAssembler().assemble(replay.read(path, "demo", 300), transcript, false);
+        assertEquals(java.util.List.of("", "", "third"),
+                answers.stream().map(FinalAnswerAssembler.Answer::text).toList());
+    }
+
     @Test void rejects_a_truncated_journal_without_completion_marker(@TempDir Path dir) throws Exception {
         Path path = dir.resolve("truncated.jsonl");
         try (var log = new InterviewEventJournal(path, "s", 16)) {

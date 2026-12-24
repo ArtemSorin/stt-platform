@@ -1,0 +1,9 @@
+# Explicit opt-in; the NetBird and single-host AMD profiles keep their VRAM check.
+services:
+  nemotron-asr:
+    environment:
+      NEMOTRON_AMD_ALLOW_UNCAPPED: "1"
+      NEMOTRON_ASR_DISABLE_BATCHING: "1"
+  nemotron-diar:
+    environment:
+      NEMOTRON_AMD_ALLOW_UNCAPPED: "1"

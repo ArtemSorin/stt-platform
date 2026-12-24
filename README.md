@@ -4,10 +4,10 @@
 
 | Компонент | Адрес | Назначение |
 |---|---:|---|
-| STT и диаризация | `http://127.0.0.1:8080` | Один live Vosk системного канала, Nemotron/CAM++, браузерное API и страницы интервью. |
+| STT и диаризация | `http://127.0.0.1:8080` | Потоковый Nemotron ASR системного канала, Nemotron Diarization/CAM++, браузерное API и страницы интервью. |
 | Аналитика | `http://127.0.0.1:8083` | Вопросы, предварительные подсказки, решения, оценки и XLSX. |
-| Фоновая финализация | внутренняя сеть Compose | Постоянные задания, итоговый Whisper, передача ответов аналитике и публикация файлов. |
-| Whisper helper (опционально) | `http://127.0.0.1:9000` | Итоговое распознавание обоих каналов после интервью. |
+| Фоновая финализация | внутренняя сеть Compose | Постоянные задания, повторное распознавание Nemotron ASR, передача ответов аналитике и публикация файлов. |
+| Nemotron ASR | внутренняя сеть Compose, порт 9000 | Потоковое и итоговое распознавание одной моделью из общего контейнера. |
 | FRIDA helper (опционально) | `http://127.0.0.1:9100` | Семантическая оценка ответов; при недоступности применяются правила. |
 
 ## Архитектура
@@ -52,7 +52,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-pilot.ps1
 
 Подробности для трёх систем, проверка готовности, логи, остановка и решение частых проблем собраны в [руководстве быстрого запуска](docs/quickstart.md). [Запуск FRIDA на другом Windows-ноутбуке](docs/quickstart.md#frida-на-другом-windows-ноутбуке) позволяет разгрузить основной компьютер. После сообщения «Стенд готов» откройте http://127.0.0.1:8080/.
 
-Логи: `docker compose logs -f`; остановка: `docker compose down`. Сохраните `.env` и тома для следующего запуска. `docker compose down -v` удаляет данные интервью. Whisper и FRIDA при первом запуске загружают модели в постоянные тома. `WHISPER_MODEL` по умолчанию `small`; FRIDA использует int8 ONNX на CPU (`FRIDA_BACKEND=torch` включает PyTorch), оценку можно выключить через `JUDGE_ENABLED=false`.
+Логи: `docker compose logs -f`; остановка: `docker compose down`. Сохраните `.env` и тома для следующего запуска. `docker compose down -v` удаляет данные интервью. Nemotron ASR и FRIDA сохраняют модели в постоянных томах. FRIDA использует int8 ONNX на CPU (`FRIDA_BACKEND=torch` включает PyTorch), оценку можно выключить через `JUDGE_ENABLED=false`.
 
 Проверьте архитектуру STT командой `docker compose exec stt-service uname -m`: на Apple Silicon ожидается `aarch64`, на Intel/AMD — `x86_64`. При перегрузке live-диаризации новый запуск отключит только определение ролей и продолжит запись обоих каналов и итоговую обработку; роли в отчёте могут быть неполными. Проверьте `docker compose logs -f stt-service` и `summary.json` в `/data/diarization`. Увеличение очереди не ускоряет inference.
 
@@ -90,7 +90,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start-pilot.ps1
 
 Локальные правки остаются в stash. Сравните их с обновлённым `compose.yaml` через `git stash show -p` и переносите только настройки, которые по-прежнему нужны. Не возвращайте старое принудительное `linux/amd64` для Apple Silicon: новая сборка STT выбирает `linux/arm64` автоматически.
 
-Пилотный архив: PostgreSQL, SeaweedFS, аналитика, STT, Whisper, FRIDA и обработчик работают в Compose. Версия банка привязана к интервью; WAV и результаты отправляются через постоянную очередь. После подтверждения задания вкладку можно закрыть; прежняя ссылка отдаёт запись, транскрипцию и готовый XLSX. [Запуск и ограничения архива](docs/archive-pilot.md).
+Пилотный архив: PostgreSQL, SeaweedFS, аналитика, STT, Nemotron ASR, FRIDA и обработчик работают в Compose. Версия банка привязана к интервью; WAV и результаты отправляются через постоянную очередь. После подтверждения задания вкладку можно закрыть; прежняя ссылка отдаёт запись, транскрипцию и готовый XLSX. [Запуск и ограничения архива](docs/archive-pilot.md).
 
 Для Java-интервью итоговый XLSX заполняет предоставленную анкету IT One: в ней расположены все 50 вопросов закреплённого Java-банка, эталоны и оценки, доступные по итоговой расшифровке. Формулы, оформление, порядок и видимость листов остаются свойствами исходной книги. FRIDA оценивает финальный текст; резервная оценка помечается в комментарии к вопросу. Ссылка, локальное скачивание, старые файлы, JSON, транскрипции и записи продолжают работать по прежним маршрутам. Подробнее: [отчёт IT One](docs/it-one-java-report.md).
 
@@ -105,7 +105,7 @@ flowchart LR
     STT -->|снимок и запрос финализации| Analytics
     Worker[Фоновый обработчик] -->|задания и ответы| Analytics
     Worker -->|читает и публикует файлы| S3
-    Worker -->|распознавание| Whisper[Whisper]
+    Worker -->|распознавание| Asr[Nemotron ASR]
     Analytics --> FRIDA[FRIDA: опционально]
 ```
 
@@ -116,26 +116,7 @@ flowchart LR
 ## Запуск из IntelliJ на Windows
 
 1. Установите JDK 17 и откройте корневой `pom.xml` как Maven-проект в IntelliJ IDEA.
-2. Скачайте модель Vosk: `powershell -ExecutionPolicy Bypass -File .\stt-service\download-model.ps1`. Если модель хранится отдельно, задайте `VOSK_MODEL_PATH`.
-3. Подготовьте Nemotron/CAM++ для Windows x64 и задайте `NEMOTRON_HOME` на каталог с `runtime\bin\nemo_speech_asr_c.dll`, `model.gguf` и `speaker_embedding_model.onnx`.
-4. Задайте общий секрет для внутреннего канала событий. В PowerShell:
-
-   ```powershell
-   $bytes = New-Object byte[] 48
-   [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-   $token = [Convert]::ToBase64String($bytes)
-   [Environment]::SetEnvironmentVariable('INTERVIEW_EVENTS_TOKEN', $token, 'User')
-   ```
-
-   Перезапустите IntelliJ, чтобы она унаследовала переменную окружения. STT и аналитика должны получить одно и то же значение; в репозитории секрета нет.
-5. Запустите IntelliJ-конфигурацию **All services**. Она поднимает `stt-service` и `analytics-service`, которые запускают помощники Whisper и FRIDA из подготовленных виртуальных окружений.
-6. Откройте `http://localhost:8080`. Основной режим попросит выбрать весь экран со звуком и записать эталон кандидата примерно 10 секунд из системного звука. Доступ к микрофону и системному звуку требуется Chrome или Edge.
-
-Whisper и FRIDA можно включить отдельно. Пошаговая настройка, команды проверки и разбор ошибок приведены в [инструкции Windows](docs/windows-setup.md).
-
-При включённой FRIDA live-решение и предварительная подсказка ждут пригодное заключение до 8 секунд после своего запроса; при сбое или отсутствии ответа после этого срока используется резерв по правилам. Решение может задержаться дольше из-за аудиообработки или защитной паузы. В конфигурации **All services без FRIDA** правила применяются сразу.
-
-Во время интервью Vosk распознаёт системный звук один раз. Диаризация назначает словам роли, после чего в аналитику передаётся только собранная речь кандидата и состояние VAD; повторного Vosk для его аудиофрагмента нет. Полный Whisper обоих каналов выполняется после завершения записи. Подробная схема и принятые ограничения описаны в [архитектуре](docs/architecture.md) и [журнале эксперимента](docs/experiments/live-system-only-2026-11-12.md).
+Отдельный запуск JVM требует доступного контейнера ASR и локальной библиотеки диаризации; отдельный Python-автозапуск распознавания не поддерживается. Предпочтительный запуск для всех ОС описан в [quickstart](docs/quickstart.md).
 
 ## Сценарии
 
@@ -152,15 +133,15 @@ mvn test
 mvn package
 mvn -pl stt-service,analytics-service,finalization-worker -am package javadoc:javadoc
 node --test stt-service/src/test/js/*.test.cjs
-python -m unittest discover -s stt-service/whisper -p 'test_*.py' -v
+python -m unittest discover -s stt-service/nemotron-asr -p 'test_*.py' -v
 python -m unittest discover -s analytics-service/judge -p 'test_*.py' -v
 ```
 
-Проверка контрактов: `npx --yes @redocly/cli@1.34.2 lint docs/api/stt.openapi.yaml docs/api/analytics.openapi.yaml docs/api/whisper-helper.openapi.yaml docs/api/frida-helper.openapi.yaml`.
+Проверка контрактов: `npx --yes @redocly/cli@1.34.2 lint docs/api/stt.openapi.yaml docs/api/analytics.openapi.yaml docs/api/nemotron-asr.openapi.yaml docs/api/frida-helper.openapi.yaml`.
 
 Для отдельного контейнерного теста восстановления требуются Docker и `boto3`: `python -m pip install boto3==1.40.67`, затем `python scripts/test-finalization-worker.py --image finalization-worker:ci`. Скрипт запускает изолированные тестовые контейнеры и проверяет восстановление после перезапуска, отказ S3, повтор публикации и контрольные суммы.
 
-Для проверки реальных STT/Whisper на неперсональной WAV-записи используйте `python scripts/smoke-finalization.py <путь-к-записи.wav>` (PCM16 mono 16 кГц). Сценарий проверяет готовность транскрипции и XLSX по прежнему ID. Полная двухканальная ручная приёмка описана в [инструкции](specs/004-background-finalization/quickstart.md).
+Для проверки реальных STT/Nemotron ASR на неперсональной WAV-записи используйте `python scripts/smoke-finalization.py <путь-к-записи.wav>` (PCM16 mono 16 кГц). Сценарий проверяет готовность транскрипции и XLSX по прежнему ID. Полная двухканальная ручная приёмка описана в [инструкции](specs/004-background-finalization/quickstart.md).
 
 ## Карта документации
 

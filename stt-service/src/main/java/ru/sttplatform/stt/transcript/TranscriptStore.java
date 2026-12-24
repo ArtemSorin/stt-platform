@@ -28,7 +28,8 @@ public class TranscriptStore {
         root = Path.of(props.outputDir()).toAbsolutePath().normalize();
     }
 
-    private record Word(double start, double end, String role, String text, String source, String speaker, String id) {
+    private record Word(double start, double end, String role, String text, String source, String speaker, String id,
+                        boolean formatTurn) {
         String key() { return source + "\u0000" + speaker + "\u0000" + role; }
     }
     private record Turn(double start, double end, String role, String text) {}
@@ -109,7 +110,8 @@ public class TranscriptStore {
             String role = String.valueOf(row.getOrDefault("role", "Не определено"));
             if (role.isBlank() || "null".equals(role)) role = "Не определено";
             words.add(new Word(s.doubleValue(), e.doubleValue(), role, text, String.valueOf(row.get("source")),
-                    String.valueOf(row.getOrDefault("speaker_id", role)), String.valueOf(row.get("word_id"))));
+                    String.valueOf(row.getOrDefault("speaker_id", role)), String.valueOf(row.get("word_id")),
+                    "nemotron_batch".equals(row.get("model")) || "whisper".equals(row.get("model"))));
         }
         words.sort(Comparator.comparingDouble(Word::start).thenComparing(Word::source).thenComparing(Word::id));
         // Сначала собираем слова каждого канала и голоса: совпадение времени не разрывает чужую реплику.
@@ -132,6 +134,7 @@ public class TranscriptStore {
             StringBuilder text = new StringBuilder();
             double start = -1, end = -1;
             String role = null;
+            boolean formatTurn = false;
             for (Word word : group) {
                 boolean interrupted = false;
                 if (start >= 0 && word.start() >= end) {
@@ -146,19 +149,37 @@ public class TranscriptStore {
                     }
                 }
                 if (start < 0 || interrupted || word.start() - end > 1.5) {
-                    if (start >= 0) turns.add(new Turn(start, end, role, text.toString()));
+                    if (start >= 0) turns.add(new Turn(start, end, role, displayTurn(text.toString(), formatTurn)));
                     start = word.start(); end = word.end(); role = word.role();
+                    formatTurn = word.formatTurn();
                     text.setLength(0); text.append(word.text());
                 } else {
                     String separator = word.text().matches("^[.,!?;:%)»].*") ? "" : " ";
                     end = Math.max(end, word.end());
                     text.append(separator).append(word.text());
+                    formatTurn &= word.formatTurn();
                 }
             }
-            if (start >= 0) turns.add(new Turn(start, end, role, text.toString()));
+            if (start >= 0) turns.add(new Turn(start, end, role, displayTurn(text.toString(), formatTurn)));
         }
         turns.sort(Comparator.comparingDouble(Turn::start).thenComparingDouble(Turn::end).thenComparing(Turn::role));
         return turns;
+    }
+
+    // Typography only for a plain Russian batch turn; keep decoder punctuation and identifiers verbatim.
+    private static String displayTurn(String text, boolean formatTurn) {
+        if (!formatTurn || text.isEmpty()
+                || !text.codePoints().allMatch(ch -> Character.isLetterOrDigit(ch) || Character.isWhitespace(ch))
+                || !Character.isLetterOrDigit(text.codePointBefore(text.length()))) return text;
+        int wordEnd = text.indexOf(' ');
+        String firstWord = wordEnd < 0 ? text : text.substring(0, wordEnd);
+        if (!firstWord.codePoints().allMatch(ch -> Character.isLetter(ch)
+                && Character.UnicodeScript.of(ch) == Character.UnicodeScript.CYRILLIC)) return text;
+        int first = firstWord.codePointAt(0);
+        if (firstWord.codePoints().allMatch(Character::isLowerCase)) {
+            text = new String(Character.toChars(Character.toUpperCase(first))) + text.substring(Character.charCount(first));
+        }
+        return text + ".";
     }
 
     private static String time(double seconds) {
